@@ -25,16 +25,20 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
   * All ZFS datasets are created with **`atime=off`** by default so read operations do not permanently keep hard drives awake.
   * Automatic spindown management via `hd-idle` with configurable per-disk timers (5m to 2h, or Always On).
   * Global firmware APM & EPC disabling on boot to prevent disks from waking themselves up every 30 minutes.
-  * 60-second SCSI device timeout (`udev`) and `failmode=wait` to safely bridge 15–20s spin-up delays of large helium enterprise drives without ZFS I/O freezes.
-* **Single-Binary Architecture (Go):**
+  * 180-second SCSI device timeout, `allow_restart=1` (`udev`), and `failmode=wait` to safely bridge 15–20s spin-up delays of large helium enterprise drives without ZFS I/O freezes.
+* **Built-in GitHub Self-Updater (Daily Check & 1-Click Install):**
+  * **Automatic Daily Check:** Checks `MrCoopa/Debian-NAS` (`main`) every 24 hours for new commits.
+  * **Dashboard Tile, Topbar Badge & System Tab:** Live status on the **Updates available** dashboard tile, a topbar update pill, commit changelog (*What's New*), manual **Check for Updates** button, and **1-Click Install Update & Restart** (atomic `git pull` + `go build` + `systemctl restart nasd.service` + automatic browser reload).
+* **Single-Binary Architecture & Security (Go):**
   * The entire daemon including the WebUI (HTML templates, CSS, icons, HTMX, Alpine) compiles into **a single static binary** (`nasd`).
   * Startup time: < 10 milliseconds.
   * Idle RAM usage: **only ~15–25 MB RSS**.
-* **Notifications, Jobs & System Center (Topbar Bell Dropdown):**
+  * **Real System Password Verification:** Validates Web-UI logins against `/etc/shadow`, Samba `pdbedit`, and stored NAS user hashes; enforces auth across `/api/v1/*`, `/ui/actions/*`, and `/ui/partials/*`; preserves PostgreSQL `PGDATA` (`0700`) directories on restore and permission repairs; masks encryption and notification secrets in HTML/JSON.
+* **Notifications, Jobs & System Center (Topbar Bell & Dedicated „Notifications“ Tab):**
   * **Live Status Indicator:** Real-time badge dot (pulsing blue when jobs are active, red for critical alerts, amber for warnings, green for all healthy).
-  * **Running Jobs:** Live tracking of ZFS Scrubs (with percentage progress bars), Rclone Cloud Sync tasks, and S.M.A.R.T. self-tests.
-  * **Completed Jobs:** History of finished scrubs, completed cloud backups, and periodic snapshot tasks with timestamps.
-  * **System Alerts & Errors:** Instant detection of degraded pools, disk I/O errors, high disk temperatures, and high pool capacity.
+  * **Email (SMTP) & Pushover Channels:** Configure SMTP (STARTTLS/SSL) and Pushover alerts directly in the **Notifications** sidebar tab with live test buttons, anti-spam cooldowns, and a 30-entry delivery log.
+  * **15 Granular Event Triggers:** Toggle alerts for ZFS Pool health/errors/capacity/scrubs, S.M.A.R.T. failures & overheating, Cloud Sync success/failure, Snapshot task success/failure, failed Web-UI logins, system thermal/RAM overload, daemon startup, and GitHub updates.
+  * **Running & Completed Jobs:** Live tracking of ZFS Scrubs (with percentage progress bars), Rclone Cloud Sync tasks, Periodic Snapshot tasks, and S.M.A.R.T. self-tests.
   * **Event Log:** Chronological activity stream with a 1-click "Clear Log" action.
 * **File Shares & User Management:**
   * **Samba (SMB):** Native Windows network discovery (`wsdd2`), macOS Time Machine support, and granular user/guest permissions.
@@ -80,20 +84,23 @@ Debian-Nas/
 │   │   │   ├── web.go              # //go:embed templates/* & static/*
 │   │   │   ├── templates/          # Modular HTML templates
 │   │   │   │   ├── layout.html     # Master cockpit layout & Alpine state
-│   │   │   │   ├── partials/       # Topbar, notifications, metrics, pools, disks, etc.
-│   │   │   │   └── modals/         # 13 modal dialogs (Shares, Pools, Disks, Snaps)
+│   │   │   │   ├── partials/       # Topbar, notifications, updates, metrics, pools, disks, etc.
+│   │   │   │   └── modals/         # Modal dialogs (Shares, Pools, Disks, Snaps, CloudSync)
 │   │   │   └── static/             # Embedded assets (HTMX, Alpine, CSS)
 │   │   │       ├── htmx.min.js
 │   │   │       ├── alpine.min.js
 │   │   │       ├── tailwind.css    # Compiled Tailwind CSS
 │   │   │       ├── style.css       # PatternFly Enterprise theme
 │   │   │       └── input.css       # Tailwind source CSS
-│   │   ├── zfs/                    # OpenZFS pools, datasets, scrubs & failmode
+│   │   ├── zfs/                    # OpenZFS pools, datasets, snapshot tasks, scrubs & failmode
 │   │   ├── disks/                  # HDD detection, standby check, SMART, spindown
-│   │   ├── shares/                 # Samba (smb.conf), NFS (/etc/exports) & user management
+│   │   ├── shares/                 # Samba (smb.conf), NFS (/etc/exports), auth & user management
 │   │   ├── cloudsync/              # Rclone integration (B2, Drive, S3, SFTP)
+│   │   ├── notify/                 # Email (SMTP) & Pushover notification engine + cooldowns
+│   │   ├── cronutil/               # 5-field cron validation, matching & NextRun calculation
+│   │   ├── validate/               # Input & path sanitization
 │   │   ├── config/                 # Configuration manager
-│   │   └── system/                 # Linux kernel telemetry & networking
+│   │   └── system/                 # Linux kernel telemetry, ARC tuning, networking & GitHub updater
 │   ├── static/                     # Synchronous asset mirror
 │   ├── go.mod
 │   └── go.sum
@@ -140,22 +147,24 @@ http://<nas-ip-address>:8080
 
 ## Updating an Existing Server
 
-To update your running installation with the latest commits from the Git repository:
+### Option A: 1-Click Update in WebUI (Recommended)
+1. Open **System → Software Updates (GitHub)** (or click the **Updates available** tile on the Dashboard / topbar update badge).
+2. Click **Check for Updates** (DebianNAS also checks GitHub automatically **once every 24 hours**).
+3. When an update is available, inspect the commit changelog and click **Install Update & Restart** to pull, rebuild `nasd`, restart `nasd.service`, and reload the WebUI automatically.
+
+### Option B: Manual CLI Update
+To update your running installation manually via terminal:
+
+```bash
+cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd ./cmd/nasd && sudo systemctl restart nasd.service
+```
+
+Or re-run the full installer:
 
 ```bash
 cd /opt/debian-nas
 git pull
 sudo ./debian/install.sh
-```
-
-Alternatively, you can rebuild the binary directly without running the full installer:
-
-```bash
-cd /opt/debian-nas
-git pull
-sudo systemctl stop nasd.service
-cd backend && CGO_ENABLED=0 go build -v -ldflags="-s -w" -o ../bin/nasd ./cmd/nasd
-sudo systemctl start nasd.service
 ```
 
 ---

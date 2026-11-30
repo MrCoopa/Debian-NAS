@@ -38,11 +38,18 @@ Ein kompromisslos schnelles, leichtgewichtiges NAS-Betriebssystem-Frontend und D
   * Alle ZFS-Datasets werden standardmäßig mit **`atime=off`** angelegt, sodass Lesezugriffe die Festplatten nicht permanent wachhalten.
   * Automatisches Spindown-Management via `hd-idle` und konfigurierbare Timer (Default 30 Minuten).
   * 180s SCSI-Block-Timeout, `allow_restart=1` (für LSI SAS HBAs wie 9500-8i bei `Sense Key: Not Ready`) und `failmode=wait` verhindern ZFS-Pool-Suspends beim 15–20s Anlauf großer Enterprise-HDDs.
-* **Notifications, Jobs & System Center (Glocken-Icon Dropdown):**
-  * Live-Tracking von ZFS Scrubs (inkl. Fortschrittsbalken), Cloud Sync Tasks, S.M.A.R.T.-Tests, Warnungen und Ereignis-Log.
-* **Single-Binary-Architektur (Go):**
+* **Notifications, Jobs & System Center (Glocken-Icon & „Notifications“-Menüpunkt):**
+  * **Glocken-Dropdown:** Live-Tracking von ZFS Scrubs (inkl. Fortschrittsbalken), Cloud Sync Tasks, Snapshot-Tasks, S.M.A.R.T.-Tests, Warnungen und Ereignis-Log.
+  * **E-Mail (SMTP) & Pushover Benachrichtigungen:** Konfigurierbar im neuen Sidebar-Menü **Notifications** (inkl. Test-Buttons, Zustellprotokoll und Anti-Spam-Cooldown).
+  * **15 einzeln schaltbare Event-Trigger:** ZFS Pool Degraded/Faulted, ZFS Read/Write/Checksum-Errors, Pool-Kapazität ≥ 85 %, Scrub-Abschluss, S.M.A.R.T.-Fehler & defekte Sektoren, HDD-Überhitzung (≥ 50 °C), Cloud Sync Erfolg/Fehler, Snapshot-Task Erfolg/Fehler, fehlgeschlagene Web-UI-Logins, System-Überlastung, NAS-Neustart sowie verfügbare GitHub-Updates.
+* **Integrierter GitHub-Updater (1x täglich & 1-Klick-Installation):**
+  * **Täglicher Check:** Prüft alle 24 Stunden automatisch auf neue Commits im Repository (`MrCoopa/Debian-NAS`, Branch `main`).
+  * **Dashboard, Topbar & System-Tab:** Live-Kachel **„Updates available“** auf dem Dashboard, Hinweis-Badge in der Topbar, Changelog (*What's New*), **„Check for Updates“**-Button und **1-Klick „Install Update & Restart“** (führt `git pull`, atomares Kompilieren und `systemctl restart nasd.service` inklusive automatischem UI-Reload aus).
+* **Single-Binary-Architektur & Sicherheit (Go):**
   * Der gesamte Daemon inklusive Web-UI (HTML-Templates, CSS, Icons, HTMX, Alpine) wird in **eine einzige statische Binärdatei** kompiliert (`nasd`).
   * Startzeit: < 10 Millisekunden, RAM-Verbrauch: **nur ca. 15–25 MB RSS**.
+  * **Echte System-Authentifizierung:** Login-Prüfung gegen Linux `/etc/shadow` (yescrypt/SHA-512), Samba `pdbedit` und Web-UI-Benutzerhashes; verschlüsselte CloudSync-/Notification-Secrets werden niemals im Klartext ins HTML/JSON gerendert.
+  * **PostgreSQL `PGDATA`-Schutz:** Automatische Erkennung von `PG_VERSION`-Ordnern bewahrt zwingende `0700`-Berechtigungen bei Cloud-Restores und Share-Berechtigungsreparaturen.
 * **Dateifreigaben & Benutzerverwaltung:**
   * **Samba (SMB):** Inklusive nativer Windows-Netzwerkerkennung (`wsdd2`), macOS Time Machine-Unterstützung und Benutzerverwaltung.
   * **NFS Kernel Server:** Hohe I/O-Performance für Linux-Clients, Proxmox VE und Virtualisierung.
@@ -50,6 +57,7 @@ Ein kompromisslos schnelles, leichtgewichtiges NAS-Betriebssystem-Frontend und D
   * 100% Linux-nativ & ohne Docker-Overhead.
   * Hetzner Storage Box (SFTP), S3, B2, WebDAV, Google Drive, OneDrive.
   * Zero-Knowledge Client-Side AES-256 Encryption & Filename Encryption.
+  * Freie Cronjob-Planung (`m h dom mon dow`) inkl. Presets, automatischer `SIGINT`-/`SIGKILL`-Stall-Überwachung (bei 0 B/s SFTP-Hängern) und benutzerdefinierter Remote-Pfade.
 
 ---
 
@@ -75,6 +83,16 @@ http://<ip-deines-nas>:8080
 
 ## Aktualisierung auf einem bestehenden Server
 
+### Methode A: Direkt über die Web-UI (Empfohlen)
+1. Öffne **System → Software Updates (GitHub)** (oder klicke auf die Dashboard-Kachel **„Updates available“**).
+2. Klicke auf **„Check for Updates“** (zusätzlich prüft DebianNAS automatisch **1x täglich**).
+3. Sobald ein Update gefunden wird, klicke auf **„Install Update & Restart“** — DebianNAS lädt die Änderungen von GitHub, baut `nasd` neu, startet den Service und lädt die Oberfläche automatisch neu.
+
+### Methode B: Manuell per Terminal
+```bash
+cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd ./cmd/nasd && sudo systemctl restart nasd.service
+```
+Alternativ über das vollständige Installations-Skript:
 ```bash
 cd /opt/debian-nas
 git pull
@@ -173,16 +191,19 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
   * Automatic spindown management via `hd-idle` with configurable per-disk timers (5m to 2h, or Always On; default 30m).
   * Global firmware APM & EPC disabling on boot to prevent disks from waking themselves up every 30 minutes.
   * 180-second SCSI device timeout, `allow_restart=1` (`udev` fix for LSI SAS HBAs returning `Sense Key: Not Ready` during spin-up), and `failmode=wait` to safely bridge 15–20s spin-up delays of large helium enterprise drives without ZFS I/O freezes.
-* **Notifications, Jobs & System Center (Topbar Bell Dropdown):**
+* **Notifications, Jobs & System Center (Topbar Bell & Dedicated „Notifications“ Tab):**
   * **Live Status Indicator:** Real-time badge dot (pulsing blue when jobs are active, red for critical alerts, amber for warnings, green for all healthy).
-  * **Running Jobs:** Live tracking of ZFS Scrubs (with percentage progress bars), Rclone Cloud Sync tasks, and S.M.A.R.T. self-tests.
-  * **Completed Jobs:** History of finished scrubs, completed cloud backups, and periodic snapshot tasks with timestamps.
-  * **System Alerts & Errors:** Instant detection of degraded pools, disk I/O errors, high disk temperatures, and high pool capacity.
-  * **Event Log:** Chronological activity stream with a 1-click "Clear Log" action.
-* **Single-Binary Architecture (Go):**
+  * **Email (SMTP) & Pushover Channels:** Configure SMTP (STARTTLS/SSL) and Pushover alerts directly in the **Notifications** sidebar tab with live test buttons, anti-spam cooldowns, and a 30-entry delivery log.
+  * **15 Granular Event Triggers:** Toggle alerts for ZFS Pool Degraded/Faulted, VDEV I/O errors, Pool capacity ≥ 85 %, ZFS Scrub completion, S.M.A.R.T. failures & bad sectors, disk overheating (≥ 50 °C), Cloud Sync success/failure, Snapshot task success/failure, failed Web-UI logins, system thermal/RAM overload, daemon startup/reboot, and available GitHub updates.
+  * **Running & Completed Jobs:** Live tracking of ZFS Scrubs, Rclone Cloud Sync tasks, Periodic Snapshot tasks, and S.M.A.R.T. self-tests.
+* **Built-in GitHub Self-Updater (Daily Check & 1-Click Install):**
+  * **Automatic Daily Check:** Checks `MrCoopa/Debian-NAS` (`main`) every 24 hours for new commits.
+  * **Dashboard Tile, Topbar Badge & System Tab:** Live status on the **Updates available** dashboard tile, a topbar update badge, commit changelog (*What's New*), manual **Check for Updates** button, and **1-Click Install Update & Restart** (atomic `git pull` + `go build` + `systemctl restart nasd.service` with automatic UI reload).
+* **Single-Binary Architecture & Security (Go):**
   * The entire daemon including the WebUI (HTML templates, CSS, icons, HTMX, Alpine) compiles into **a single static binary** (`nasd`).
-  * Startup time: < 10 milliseconds.
-  * Idle RAM usage: **only ~15–25 MB RSS**.
+  * Startup time: < 10 milliseconds; idle RAM usage: **only ~15–25 MB RSS**.
+  * **Real System Password Verification:** Validates Web-UI logins against `/etc/shadow` (yescrypt/SHA-512), Samba `pdbedit`, and stored NAS user hashes; protects `/api/v1/*`, `/ui/actions/*`, and `/ui/partials/*` routes; masks encryption and notification secrets in HTML/API outputs.
+  * **PostgreSQL `PGDATA` Preservation:** Automatically detects `PG_VERSION` directories during Cloud Restores and permission repairs to preserve strict `0700` permissions and ownership.
 * **File Shares & User Management:**
   * **Samba (SMB):** Native Windows network discovery (`wsdd2`), macOS Time Machine support, and granular user/guest permissions.
   * **NFS Kernel Server:** Low-latency exports for Linux clients, Proxmox VE, and virtualization clusters.
@@ -220,6 +241,16 @@ http://<nas-ip-address>:8080
 
 ## Updating an Existing Server
 
+### Option A: 1-Click Update in WebUI (Recommended)
+1. Open **System → Software Updates (GitHub)** (or click the **Updates available** tile on the Dashboard).
+2. Click **Check for Updates** (DebianNAS also checks GitHub automatically **once every 24 hours**).
+3. When an update is available, click **Install Update & Restart** to pull, rebuild `nasd`, restart `nasd.service`, and reload the WebUI automatically.
+
+### Option B: Manual CLI Update
+```bash
+cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd ./cmd/nasd && sudo systemctl restart nasd.service
+```
+Or re-run the full installer:
 ```bash
 cd /opt/debian-nas
 git pull
