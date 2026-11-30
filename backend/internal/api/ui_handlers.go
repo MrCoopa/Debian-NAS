@@ -13,6 +13,7 @@ import (
 
 	"debian-nas/internal/cloudsync"
 	"debian-nas/internal/disks"
+	"debian-nas/internal/notify"
 	"debian-nas/internal/shares"
 	"debian-nas/internal/system"
 	"debian-nas/internal/zfs"
@@ -94,6 +95,10 @@ type ViewData struct {
 	CompletedCount   int
 	AlertCount       int
 	HasCriticalAlert bool
+	NotifyConfig     notify.Config
+	NotifyHistory    []notify.DeliveryLog
+	HasEmailPassword bool
+	HasPushoverToken bool
 }
 
 type viewFetchMask struct {
@@ -351,6 +356,13 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 		StandbyCount:    standbyCount,
 		SpinningCount:   spinningCount,
 	}
+	if s.notify != nil {
+		vd.NotifyConfig = s.notify.GetSafeConfig()
+		vd.NotifyHistory = s.notify.GetHistory()
+		vd.HasEmailPassword = s.notify.HasEmailPassword()
+		vd.HasPushoverToken = s.notify.HasPushoverToken()
+	}
+
 	s.populateNotificationsAndJobs(vd)
 	return vd
 }
@@ -463,39 +475,60 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 				sev = "error"
 				hasCritical = true
 			}
+			title := fmt.Sprintf("ZFS Pool %s is %s", p.Name, health)
+			msg := fmt.Sprintf("Topology: %s — Free: %s. Click to inspect or resume pool.", p.Topology, p.FreeHuman)
 			alerts = append(alerts, NotificationItem{
 				ID:        "pool-health-" + p.Name,
 				Category:  "ZFS",
 				Severity:  sev,
-				Title:     fmt.Sprintf("ZFS Pool %s is %s", p.Name, health),
-				Message:   fmt.Sprintf("Topology: %s — Free: %s. Click to inspect or resume pool.", p.Topology, p.FreeHuman),
+				Title:     title,
+				Message:   msg,
 				Timestamp: "Active Alert",
 				TargetTab: "pools",
 			})
+			if s.notify != nil {
+				s.notify.Notify(notify.EventZfsPoolDegraded, "pool-health:"+p.Name+":"+health, title, msg, sev)
+			}
+		} else if s.notify != nil && health == "ONLINE" {
+			s.notify.ClearDedupKey("pool-health:" + p.Name + ":DEGRADED")
+			s.notify.ClearDedupKey("pool-health:" + p.Name + ":FAULTED")
+			s.notify.ClearDedupKey("pool-health:" + p.Name + ":SUSPENDED")
 		}
 		for _, v := range p.Vdevs {
 			if v.IsDisk && (v.ReadErrors > 0 || v.WriteErrors > 0 || v.CksumErrors > 0) {
+				title := fmt.Sprintf("VDEV %s (%s) reported I/O errors", v.Name, p.Name)
+				msg := fmt.Sprintf("Read: %d | Write: %d | Checksum: %d", v.ReadErrors, v.WriteErrors, v.CksumErrors)
 				alerts = append(alerts, NotificationItem{
 					ID:        fmt.Sprintf("vdev-err-%s-%s", p.Name, v.Name),
 					Category:  "ZFS",
 					Severity:  "warning",
-					Title:     fmt.Sprintf("VDEV %s (%s) reported I/O errors", v.Name, p.Name),
-					Message:   fmt.Sprintf("Read: %d | Write: %d | Checksum: %d", v.ReadErrors, v.WriteErrors, v.CksumErrors),
+					Title:     title,
+					Message:   msg,
 					Timestamp: "ZFS Status",
 					TargetTab: "pools",
 				})
+				if s.notify != nil {
+					s.notify.Notify(notify.EventZfsPoolErrors, fmt.Sprintf("vdev-err:%s:%s", p.Name, v.Name), title, msg, "error")
+				}
 			}
 		}
 		if p.CapPercent >= 85 {
+			title := fmt.Sprintf("Pool %s capacity at %d%%", p.Name, p.CapPercent)
+			msg := fmt.Sprintf("Available: %s (ZFS write performance degrades above 85%%)", p.FreeHuman)
 			alerts = append(alerts, NotificationItem{
 				ID:        "pool-cap-" + p.Name,
 				Category:  "ZFS",
 				Severity:  "warning",
-				Title:     fmt.Sprintf("Pool %s capacity at %d%%", p.Name, p.CapPercent),
-				Message:   fmt.Sprintf("Available: %s (ZFS write performance degrades above 85%%)", p.FreeHuman),
+				Title:     title,
+				Message:   msg,
 				Timestamp: "Capacity",
 				TargetTab: "pools",
 			})
+			if s.notify != nil {
+				s.notify.Notify(notify.EventZfsPoolCapacity, "pool-cap:"+p.Name, title, msg, "warning")
+			}
+		} else if s.notify != nil && p.CapPercent < 80 {
+			s.notify.ClearDedupKey("pool-cap:" + p.Name)
 		}
 
 		if p.Scrub.Active {
@@ -517,23 +550,29 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 			})
 		} else if !p.Scrub.LastRun.IsZero() || (p.ScrubStatus != "" && !strings.HasPrefix(p.ScrubStatus, "IDLE")) {
 			st := "COMPLETED"
+			sev := "success"
 			if p.Scrub.Errors > 0 {
 				st = "FAILED"
+				sev = "error"
 			}
 			ts := "Completed"
 			if !p.Scrub.LastRun.IsZero() {
 				ts = p.Scrub.LastRun.Format("2006-01-02 15:04")
 			}
+			detail := fmt.Sprintf("Repaired / verified (%d errors)", p.Scrub.Errors)
 			completed = append(completed, JobItem{
 				ID:        "scrub-" + p.Name,
 				Type:      "ZFS Scrub",
 				Name:      "Pool Scrub: " + p.Name,
 				Target:    p.Name,
 				State:     st,
-				Detail:    fmt.Sprintf("Repaired / verified (%d errors)", p.Scrub.Errors),
+				Detail:    detail,
 				Timestamp: ts,
 				TargetTab: "pools",
 			})
+			if s.notify != nil && !p.Scrub.LastRun.IsZero() && time.Since(p.Scrub.LastRun) < 15*time.Minute {
+				s.notify.Notify(notify.EventZfsScrubCompleted, fmt.Sprintf("pool-scrub:%s:%d", p.Name, p.Scrub.LastRun.Unix()), fmt.Sprintf("ZFS Scrub Completed: %s", p.Name), detail, sev)
+			}
 		}
 	}
 
@@ -713,52 +752,77 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 				sev = "error"
 				hasCritical = true
 			}
+			title := fmt.Sprintf("Disk %s S.M.A.R.T. Alert", d.Name)
+			msg := fmt.Sprintf("Status: %s | Reallocated: %d | Pending: %d", d.SmartStatus, d.ReallocatedSectors, d.PendingSectors)
 			alerts = append(alerts, NotificationItem{
 				ID:        "disk-smart-" + d.Name,
 				Category:  "DISK",
 				Severity:  sev,
-				Title:     fmt.Sprintf("Disk %s S.M.A.R.T. Alert", d.Name),
-				Message:   fmt.Sprintf("Status: %s | Reallocated: %d | Pending: %d", d.SmartStatus, d.ReallocatedSectors, d.PendingSectors),
+				Title:     title,
+				Message:   msg,
 				Timestamp: "Hardware",
 				TargetTab: "disks",
 			})
+			if s.notify != nil {
+				s.notify.Notify(notify.EventDiskSmartFailure, "disk-smart:"+d.Name, title, msg, "error")
+			}
 		}
 		if d.TemperatureC >= 50 {
+			title := fmt.Sprintf("Disk %s Temperature High (%d °C)", d.Name, d.TemperatureC)
+			msg := fmt.Sprintf("%s (%s)", d.Model, d.Path)
 			alerts = append(alerts, NotificationItem{
 				ID:        "disk-temp-" + d.Name,
 				Category:  "DISK",
 				Severity:  "warning",
-				Title:     fmt.Sprintf("Disk %s Temperature High (%d °C)", d.Name, d.TemperatureC),
-				Message:   fmt.Sprintf("%s (%s)", d.Model, d.Path),
+				Title:     title,
+				Message:   msg,
 				Timestamp: "Thermal",
 				TargetTab: "disks",
 			})
+			if s.notify != nil {
+				s.notify.Notify(notify.EventDiskOverheating, "disk-temp:"+d.Name, title, msg, "warning")
+			}
+		} else if s.notify != nil && d.TemperatureC > 0 && d.TemperatureC < 47 {
+			s.notify.ClearDedupKey("disk-temp:" + d.Name)
 		}
 	}
 
 	// 5. System Thermal / Memory Warnings
 	if vd.System != nil {
 		if vd.System.CPU.TemperatureC >= 80 {
+			title := fmt.Sprintf("High CPU Temperature (%d °C)", vd.System.CPU.TemperatureC)
 			alerts = append(alerts, NotificationItem{
 				ID:        "sys-cpu-temp",
 				Category:  "SYSTEM",
 				Severity:  "warning",
-				Title:     fmt.Sprintf("High CPU Temperature (%d °C)", vd.System.CPU.TemperatureC),
+				Title:     title,
 				Message:   vd.System.CPU.Model,
 				Timestamp: "Thermal",
 				TargetTab: "dashboard",
 			})
+			if s.notify != nil {
+				s.notify.Notify(notify.EventSystemOverload, "sys-cpu-temp", title, vd.System.CPU.Model, "warning")
+			}
+		} else if s.notify != nil && vd.System.CPU.TemperatureC > 0 && vd.System.CPU.TemperatureC < 75 {
+			s.notify.ClearDedupKey("sys-cpu-temp")
 		}
 		if vd.System.Memory.UsedPercent >= 92 {
+			title := fmt.Sprintf("High Memory Utilization (%.0f%%)", vd.System.Memory.UsedPercent)
+			msg := "Available system memory is below 8%"
 			alerts = append(alerts, NotificationItem{
 				ID:        "sys-ram-high",
 				Category:  "SYSTEM",
 				Severity:  "warning",
-				Title:     fmt.Sprintf("High Memory Utilization (%.0f%%)", vd.System.Memory.UsedPercent),
-				Message:   "Available system memory is below 8%",
+				Title:     title,
+				Message:   msg,
 				Timestamp: "Memory",
 				TargetTab: "system",
 			})
+			if s.notify != nil {
+				s.notify.Notify(notify.EventSystemOverload, "sys-ram-high", title, msg, "warning")
+			}
+		} else if s.notify != nil && vd.System.Memory.UsedPercent < 88 {
+			s.notify.ClearDedupKey("sys-ram-high")
 		}
 	}
 
@@ -877,6 +941,9 @@ func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	if !validUser {
 		s.clearAuthCookies(w)
+		if s.notify != nil {
+			s.notify.Notify(notify.EventAuthLoginFailed, "", "Failed Web-UI Login Attempt", fmt.Sprintf("Failed login attempt for unknown user '%s' from %s", username, r.RemoteAddr), "error")
+		}
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
 	}
@@ -884,6 +951,9 @@ func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
 	tokenMatch := s.cfg != nil && s.cfg.AuthToken != "" && password == s.cfg.AuthToken
 	if !passwordMatch && !tokenMatch {
 		s.clearAuthCookies(w)
+		if s.notify != nil {
+			s.notify.Notify(notify.EventAuthLoginFailed, "", "Failed Web-UI Login Attempt", fmt.Sprintf("Failed login attempt (invalid password) for user '%s' from %s", username, r.RemoteAddr), "error")
+		}
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
 	}
@@ -2517,3 +2587,116 @@ func (s *Server) handleUIActionDeleteSnapshotTask(w http.ResponseWriter, r *http
 	}
 	s.handleUIPartialSnapshotTasks(w, r)
 }
+
+func (s *Server) handleUIPartialNotificationSettings(w http.ResponseWriter, r *http.Request) {
+	s.renderUIPartial(w, "partials/notification_settings.html", s.buildPartialViewData(viewFetchMask{}, r))
+}
+
+func (s *Server) parseNotificationForm(r *http.Request) notify.Config {
+	parseBool := func(key string) bool {
+		v := strings.ToLower(strings.TrimSpace(r.FormValue(key)))
+		return v == "true" || v == "on" || v == "1"
+	}
+
+	port, err := strconv.Atoi(strings.TrimSpace(r.FormValue("smtp_port")))
+	if err != nil || port <= 0 {
+		port = 587
+	}
+	cooldown, err := strconv.Atoi(strings.TrimSpace(r.FormValue("cooldown_minutes")))
+	if err != nil || cooldown <= 0 {
+		cooldown = 360
+	}
+	priority, err := strconv.Atoi(strings.TrimSpace(r.FormValue("pushover_priority")))
+	if err != nil || priority < -1 || priority > 1 {
+		priority = 0
+	}
+
+	return notify.Config{
+		Email: notify.EmailConfig{
+			Enabled:     parseBool("email_enabled"),
+			SMTPHost:    strings.TrimSpace(r.FormValue("smtp_host")),
+			SMTPPort:    port,
+			Username:    strings.TrimSpace(r.FormValue("smtp_username")),
+			Password:    r.FormValue("smtp_password"),
+			FromAddress: strings.TrimSpace(r.FormValue("from_address")),
+			ToAddress:   strings.TrimSpace(r.FormValue("to_address")),
+			UseTLS:      parseBool("use_tls"),
+		},
+		Pushover: notify.PushoverConfig{
+			Enabled:  parseBool("pushover_enabled"),
+			UserKey:  strings.TrimSpace(r.FormValue("pushover_user_key")),
+			AppToken: strings.TrimSpace(r.FormValue("pushover_app_token")),
+			Device:   strings.TrimSpace(r.FormValue("pushover_device")),
+			Priority: priority,
+			Sound:    strings.TrimSpace(r.FormValue("pushover_sound")),
+		},
+		Events: notify.EventSubscriptions{
+			ZfsPoolDegraded:    parseBool("evt_zfs_pool_degraded"),
+			ZfsPoolErrors:      parseBool("evt_zfs_pool_errors"),
+			ZfsPoolCapacity:    parseBool("evt_zfs_pool_capacity"),
+			ZfsScrubCompleted:  parseBool("evt_zfs_scrub_completed"),
+			DiskSmartFailure:   parseBool("evt_disk_smart_failure"),
+			DiskOverheating:    parseBool("evt_disk_overheating"),
+			DiskSmartTestDone:  parseBool("evt_disk_smart_test_done"),
+			CloudSyncFailed:    parseBool("evt_cloudsync_failed"),
+			CloudSyncCompleted: parseBool("evt_cloudsync_completed"),
+			SnapshotFailed:     parseBool("evt_snapshot_failed"),
+			SnapshotCompleted:  parseBool("evt_snapshot_completed"),
+			SystemOverload:     parseBool("evt_system_overload"),
+			AuthLoginFailed:    parseBool("evt_auth_login_failed"),
+			SystemStartup:      parseBool("evt_system_startup"),
+		},
+		CooldownMinutes: cooldown,
+	}
+}
+
+func (s *Server) handleUIActionSaveNotificationSettings(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	if s.notify == nil {
+		s.setHXTrigger(w, "Notification engine not initialized", "error")
+		s.handleUIPartialNotificationSettings(w, r)
+		return
+	}
+
+	cfg := s.parseNotificationForm(r)
+	if err := s.notify.SaveConfig(cfg); err != nil {
+		s.setHXTrigger(w, "Failed to save notification settings: "+err.Error(), "error")
+	} else {
+		s.setHXTrigger(w, "Notification channels and event subscriptions saved", "success")
+	}
+	s.handleUIPartialNotificationSettings(w, r)
+}
+
+func (s *Server) handleUIActionTestNotificationChannel(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	channel := strings.TrimSpace(r.URL.Query().Get("channel"))
+	if channel == "" {
+		channel = strings.TrimSpace(r.FormValue("channel"))
+	}
+	if s.notify == nil {
+		s.setHXTrigger(w, "Notification engine not initialized", "error")
+		s.handleUIPartialNotificationSettings(w, r)
+		return
+	}
+	// If form values were included via hx-include, save them first so the user can test immediately
+	if _, hasHost := r.Form["smtp_host"]; hasHost {
+		_ = s.notify.SaveConfig(s.parseNotificationForm(r))
+	} else if _, hasKey := r.Form["pushover_user_key"]; hasKey {
+		_ = s.notify.SaveConfig(s.parseNotificationForm(r))
+	}
+	if err := s.notify.SendTestChannel(channel); err != nil {
+		s.setHXTrigger(w, fmt.Sprintf("Test %s notification failed: %s", strings.ToUpper(channel), err.Error()), "error")
+	} else {
+		s.setHXTrigger(w, fmt.Sprintf("Test %s notification sent successfully!", strings.ToUpper(channel)), "success")
+	}
+	s.handleUIPartialNotificationSettings(w, r)
+}
+
+func (s *Server) handleUIActionClearNotificationHistory(w http.ResponseWriter, r *http.Request) {
+	if s.notify != nil {
+		s.notify.ClearHistory()
+	}
+	s.setHXTrigger(w, "Notification delivery log cleared", "info")
+	s.handleUIPartialNotificationSettings(w, r)
+}
+

@@ -547,9 +547,9 @@ func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now t
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	t, ok := m.snapTasks[id]
 	if !ok {
+		m.mu.Unlock()
 		return nil, "", fmt.Errorf("snapshot task '%s' was removed during execution", id)
 	}
 	t.LastRun = now
@@ -557,7 +557,15 @@ func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now t
 		t.State = "FAILED"
 		t.LastMessage = createErr.Error()
 		m.saveSnapshotTasksConfigLocked()
-		return cloneSnapshotTask(t), "", createErr
+		cb := m.onTaskEvent
+		msg := t.LastMessage
+		ds := t.Dataset
+		resCopy := cloneSnapshotTask(t)
+		m.mu.Unlock()
+		if cb != nil {
+			cb(id, ds, "FAILED", msg)
+		}
+		return resCopy, "", createErr
 	}
 
 	t.State = "COMPLETED"
@@ -568,7 +576,15 @@ func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now t
 		t.LastMessage = fmt.Sprintf("Created snapshot %s@%s", t.Dataset, snapName)
 	}
 	m.saveSnapshotTasksConfigLocked()
-	return cloneSnapshotTask(t), snapName, nil
+	cb := m.onTaskEvent
+	msg := t.LastMessage
+	ds := t.Dataset
+	resCopy := cloneSnapshotTask(t)
+	m.mu.Unlock()
+	if cb != nil {
+		cb(id, ds, "COMPLETED", msg)
+	}
+	return resCopy, snapName, nil
 }
 
 func (m *Manager) pruneExpiredSnapshots(task *SnapshotTask, now time.Time) int {

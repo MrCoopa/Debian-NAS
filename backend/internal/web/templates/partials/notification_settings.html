@@ -1,0 +1,317 @@
+<div id="notification-settings-container">
+  <form id="notification-settings-form" hx-post="/ui/actions/notifications/save" hx-target="#notification-settings-container" hx-swap="outerHTML">
+
+    <!-- 1. Notification Channels (Email SMTP & Pushover) -->
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 1.25rem; margin-bottom: 1.5rem;">
+
+      <!-- Channel A: Email (SMTP) -->
+      <div class="table-card" style="margin-bottom: 0;">
+        <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center;">
+          <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <span class="toolbar-title">&#9993; Email (SMTP) Channel</span>
+            {{if .NotifyConfig.Email.Enabled}}
+              <span class="badge-status green" style="font-size: 0.70rem;">Enabled</span>
+            {{else}}
+              <span class="badge-status slate" style="font-size: 0.70rem;">Disabled</span>
+            {{end}}
+          </div>
+          <label style="display: flex; align-items: center; gap: 0.45rem; cursor: pointer; font-size: 0.80rem; font-weight: 600; color: #e2e8f0; margin: 0;">
+            <input type="checkbox" name="email_enabled" value="true" {{if .NotifyConfig.Email.Enabled}}checked{{end}} style="width: auto; margin: 0;">
+            <span>Active</span>
+          </label>
+        </div>
+
+        <div style="padding: 1.1rem;">
+          <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 0.75rem;">
+            <div class="form-group">
+              <label>SMTP Server Host</label>
+              <input type="text" name="smtp_host" value="{{.NotifyConfig.Email.SMTPHost}}" placeholder="e.g. smtp.gmail.com or mail.example.de">
+            </div>
+            <div class="form-group">
+              <label>SMTP Port</label>
+              <input type="number" name="smtp_port" value="{{if .NotifyConfig.Email.SMTPPort}}{{.NotifyConfig.Email.SMTPPort}}{{else}}587{{end}}" placeholder="587">
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+            <div class="form-group">
+              <label>SMTP Username</label>
+              <input type="text" name="smtp_username" value="{{.NotifyConfig.Email.Username}}" placeholder="user@example.com" autocomplete="off">
+            </div>
+            <div class="form-group">
+              <label>SMTP Password</label>
+              <input type="password" name="smtp_password" value="" placeholder="{{if .HasEmailPassword}}•••••••• (Unchanged if left blank){{else}}Enter SMTP password{{end}}" autocomplete="new-password">
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+            <div class="form-group">
+              <label>Sender Address (From)</label>
+              <input type="text" name="from_address" value="{{.NotifyConfig.Email.FromAddress}}" placeholder="nas@example.com">
+            </div>
+            <div class="form-group">
+              <label>Recipient Address(es) (To)</label>
+              <input type="text" name="to_address" value="{{.NotifyConfig.Email.ToAddress}}" placeholder="admin@example.com">
+            </div>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.35rem; flex-wrap: wrap; gap: 0.5rem;">
+            <label style="display: flex; align-items: center; gap: 0.45rem; cursor: pointer; font-size: 0.78rem; color: #cbd5e1; margin: 0;">
+              <input type="checkbox" name="use_tls" value="true" {{if .NotifyConfig.Email.UseTLS}}checked{{end}} style="width: auto; margin: 0;">
+              <span>Use STARTTLS / SSL Encryption (Port 587 STARTTLS / Port 465 SSL)</span>
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm"
+                    hx-post="/ui/actions/notifications/test?channel=email"
+                    hx-include="#notification-settings-form"
+                    hx-target="#notification-settings-container"
+                    hx-swap="outerHTML">
+              &#9993; Send Test Email
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Channel B: Pushover -->
+      <div class="table-card" style="margin-bottom: 0;">
+        <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center;">
+          <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <span class="toolbar-title">&#128241; Pushover Channel (iOS / Android)</span>
+            {{if .NotifyConfig.Pushover.Enabled}}
+              <span class="badge-status green" style="font-size: 0.70rem;">Enabled</span>
+            {{else}}
+              <span class="badge-status slate" style="font-size: 0.70rem;">Disabled</span>
+            {{end}}
+          </div>
+          <label style="display: flex; align-items: center; gap: 0.45rem; cursor: pointer; font-size: 0.80rem; font-weight: 600; color: #e2e8f0; margin: 0;">
+            <input type="checkbox" name="pushover_enabled" value="true" {{if .NotifyConfig.Pushover.Enabled}}checked{{end}} style="width: auto; margin: 0;">
+            <span>Active</span>
+          </label>
+        </div>
+
+        <div style="padding: 1.1rem;">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+            <div class="form-group">
+              <label>Pushover User Key</label>
+              <input type="text" name="pushover_user_key" value="{{.NotifyConfig.Pushover.UserKey}}" placeholder="uQiRzpo4DXghDmr9QzzfQu27cmVRsG" autocomplete="off">
+            </div>
+            <div class="form-group">
+              <label>Application API Token</label>
+              <input type="password" name="pushover_app_token" value="" placeholder="{{if .HasPushoverToken}}•••••••• (Unchanged if left blank){{else}}azGDORePK8gMaC0QOYAMyEEuzJnyUi{{end}}" autocomplete="new-password">
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.75rem;">
+            <div class="form-group">
+              <label>Target Device (Optional)</label>
+              <input type="text" name="pushover_device" value="{{.NotifyConfig.Pushover.Device}}" placeholder="All devices (leave empty)">
+            </div>
+            <div class="form-group">
+              <label>Default Priority</label>
+              <select name="pushover_priority">
+                <option value="-1" {{if eq .NotifyConfig.Pushover.Priority -1}}selected{{end}}>Low / Quiet (-1)</option>
+                <option value="0" {{if eq .NotifyConfig.Pushover.Priority 0}}selected{{end}}>Normal (0) &ndash; Auto High on Critical</option>
+                <option value="1" {{if eq .NotifyConfig.Pushover.Priority 1}}selected{{end}}>High Priority (1)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Notification Sound</label>
+              <select name="pushover_sound">
+                <option value="pushover" {{if eq .NotifyConfig.Pushover.Sound "pushover"}}selected{{end}}>Pushover (Default)</option>
+                <option value="siren" {{if eq .NotifyConfig.Pushover.Sound "siren"}}selected{{end}}>Siren</option>
+                <option value="cosmic" {{if eq .NotifyConfig.Pushover.Sound "cosmic"}}selected{{end}}>Cosmic</option>
+                <option value="Mechanical" {{if eq .NotifyConfig.Pushover.Sound "Mechanical"}}selected{{end}}>Mechanical</option>
+                <option value="none" {{if eq .NotifyConfig.Pushover.Sound "none"}}selected{{end}}>Silent (None)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.35rem; flex-wrap: wrap; gap: 0.5rem;">
+            <span class="text-dim" style="font-size: 0.74rem;">
+              Critical errors (Pool Degraded, S.M.A.R.T. Failure, Backup Error) automatically escalate to High Priority.
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm"
+                    hx-post="/ui/actions/notifications/test?channel=pushover"
+                    hx-include="#notification-settings-form"
+                    hx-target="#notification-settings-container"
+                    hx-swap="outerHTML">
+              &#128241; Send Test Pushover
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. Event Subscription Matrix -->
+    <div class="table-card" style="margin-bottom: 1.5rem;">
+      <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+        <div>
+          <span class="toolbar-title">&#128276; Notification EventTriggers &amp; Anti-Spam Cooldown</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 0.6rem;">
+          <label style="font-size: 0.76rem; color: #94a3b8; margin: 0;">Repeat Alert Cooldown:</label>
+          <select name="cooldown_minutes" style="width: auto; padding: 0.25rem 0.5rem; font-size: 0.78rem;">
+            <option value="30" {{if eq .NotifyConfig.CooldownMinutes 30}}selected{{end}}>30 Minutes</option>
+            <option value="60" {{if eq .NotifyConfig.CooldownMinutes 60}}selected{{end}}>1 Hour</option>
+            <option value="180" {{if eq .NotifyConfig.CooldownMinutes 180}}selected{{end}}>3 Hours</option>
+            <option value="360" {{if eq .NotifyConfig.CooldownMinutes 360}}selected{{end}}>6 Hours (Recommended)</option>
+            <option value="720" {{if eq .NotifyConfig.CooldownMinutes 720}}selected{{end}}>12 Hours</option>
+            <option value="1440" {{if eq .NotifyConfig.CooldownMinutes 1440}}selected{{end}}>24 Hours</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="padding: 1.1rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 1rem;">
+
+        <!-- Category 1: ZFS Pools & Storage -->
+        <div style="background: rgba(15, 23, 42, 0.35); border: 1px solid var(--pf-border-color); border-radius: 6px; padding: 0.85rem;">
+          <div style="font-weight: 700; font-size: 0.84rem; color: #60a5fa; margin-bottom: 0.65rem;">&#128452; 1. ZFS Pools &amp; Storage</div>
+          <div style="display: flex; flex-direction: column; gap: 0.55rem;">
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_zfs_pool_degraded" value="true" {{if .NotifyConfig.Events.ZfsPoolDegraded}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fca5a5;">Pool Health Degraded / Faulted</b><br><span class="text-dim" style="font-size: 0.71rem;">Pool changes from ONLINE to DEGRADED, FAULTED or SUSPENDED</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_zfs_pool_errors" value="true" {{if .NotifyConfig.Events.ZfsPoolErrors}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fca5a5;">ZFS Read / Write / Checksum Errors</b><br><span class="text-dim" style="font-size: 0.71rem;">Any VDEV disk reports I/O or data corruption errors</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_zfs_pool_capacity" value="true" {{if .NotifyConfig.Events.ZfsPoolCapacity}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fcd34d;">Pool Capacity Warning (&ge; 85%)</b><br><span class="text-dim" style="font-size: 0.71rem;">Alerts when pool storage utilization exceeds 85%</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_zfs_scrub_completed" value="true" {{if .NotifyConfig.Events.ZfsScrubCompleted}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #86efac;">ZFS Scrub Completed</b><br><span class="text-dim" style="font-size: 0.71rem;">Pool scrub verification finishes (with error count summary)</span></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Category 2: Physical Disks & S.M.A.R.T. -->
+        <div style="background: rgba(15, 23, 42, 0.35); border: 1px solid var(--pf-border-color); border-radius: 6px; padding: 0.85rem;">
+          <div style="font-weight: 700; font-size: 0.84rem; color: #60a5fa; margin-bottom: 0.65rem;">&#128191; 2. Physical Disks &amp; S.M.A.R.T.</div>
+          <div style="display: flex; flex-direction: column; gap: 0.55rem;">
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_disk_smart_failure" value="true" {{if .NotifyConfig.Events.DiskSmartFailure}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fca5a5;">S.M.A.R.T. Failure &amp; Bad Sectors</b><br><span class="text-dim" style="font-size: 0.71rem;">S.M.A.R.T. status FAILED, Reallocated or Pending Sectors &gt; 0</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_disk_overheating" value="true" {{if .NotifyConfig.Events.DiskOverheating}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fcd34d;">Disk Overheating (&ge; 50 &deg;C)</b><br><span class="text-dim" style="font-size: 0.71rem;">Drive temperature reaches or exceeds 50 &deg;C</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_disk_smart_test_done" value="true" {{if .NotifyConfig.Events.DiskSmartTestDone}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #86efac;">S.M.A.R.T. Self-Test Completed</b><br><span class="text-dim" style="font-size: 0.71rem;">Short or Long S.M.A.R.T. drive test finishes</span></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Category 3: Cloud Sync & Snapshots -->
+        <div style="background: rgba(15, 23, 42, 0.35); border: 1px solid var(--pf-border-color); border-radius: 6px; padding: 0.85rem;">
+          <div style="font-weight: 700; font-size: 0.84rem; color: #60a5fa; margin-bottom: 0.65rem;">&#9729; 3. Cloud Sync &amp; ZFS Snapshots</div>
+          <div style="display: flex; flex-direction: column; gap: 0.55rem;">
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_cloudsync_failed" value="true" {{if .NotifyConfig.Events.CloudSyncFailed}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fca5a5;">Cloud Sync / Restore Failed</b><br><span class="text-dim" style="font-size: 0.71rem;">Rclone upload/restore fails or stalls</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_cloudsync_completed" value="true" {{if .NotifyConfig.Events.CloudSyncCompleted}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #86efac;">Cloud Sync / Restore Completed</b><br><span class="text-dim" style="font-size: 0.71rem;">Confirmation with transferred data volume upon completion</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_snapshot_failed" value="true" {{if .NotifyConfig.Events.SnapshotFailed}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fca5a5;">Periodic Snapshot Task Failed</b><br><span class="text-dim" style="font-size: 0.71rem;">Automated ZFS snapshot creation or retention prune fails</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_snapshot_completed" value="true" {{if .NotifyConfig.Events.SnapshotCompleted}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #86efac;">Periodic Snapshot Task Completed</b><br><span class="text-dim" style="font-size: 0.71rem;">Notify on every scheduled ZFS snapshot creation</span></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Category 4: System & Security -->
+        <div style="background: rgba(15, 23, 42, 0.35); border: 1px solid var(--pf-border-color); border-radius: 6px; padding: 0.85rem;">
+          <div style="font-weight: 700; font-size: 0.84rem; color: #60a5fa; margin-bottom: 0.65rem;">&#128737; 4. System &amp; Security</div>
+          <div style="display: flex; flex-direction: column; gap: 0.55rem;">
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_system_overload" value="true" {{if .NotifyConfig.Events.SystemOverload}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fcd34d;">High CPU Temp (&ge; 80 &deg;C) or RAM (&ge; 92%)</b><br><span class="text-dim" style="font-size: 0.71rem;">System thermal or memory exhaustion warning</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_auth_login_failed" value="true" {{if .NotifyConfig.Events.AuthLoginFailed}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #fca5a5;">Failed Web-UI Login Attempt</b><br><span class="text-dim" style="font-size: 0.71rem;">Someone enters an invalid username or password at /login</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_system_startup" value="true" {{if .NotifyConfig.Events.SystemStartup}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #86efac;">NAS Daemon Started / System Reboot</b><br><span class="text-dim" style="font-size: 0.71rem;">Notification when nasd comes back online after reboot</span></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div style="padding: 0 1.1rem 1.1rem; display: flex; justify-content: flex-end;">
+        <button type="submit" class="btn btn-primary">&#128190; Save Notification Settings</button>
+      </div>
+    </div>
+  </form>
+
+  <!-- 3. Recent Delivery History Log -->
+  <div class="table-card">
+    <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center;">
+      <span class="toolbar-title">&#128220; Notification Delivery Log (Last 30 Dispatches)</span>
+      <div style="display: flex; gap: 0.5rem;">
+        <button type="button" class="btn btn-secondary btn-sm"
+                hx-get="/ui/partials/notification-settings"
+                hx-target="#notification-settings-container"
+                hx-swap="outerHTML">
+          &#8635; Refresh
+        </button>
+        {{if .NotifyHistory}}
+        <button type="button" class="btn btn-secondary btn-sm"
+                hx-post="/ui/actions/notifications/history/clear"
+                hx-target="#notification-settings-container"
+                hx-swap="outerHTML">
+          Clear Log
+        </button>
+        {{end}}
+      </div>
+    </div>
+    <div class="table-responsive">
+      <table class="pf-table">
+        <thead>
+          <tr>
+            <th>Timestamp</th>
+            <th>Channel</th>
+            <th>Event</th>
+            <th>Title / Message</th>
+            <th>Status</th>
+            <th>Delivery Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{if not .NotifyHistory}}
+          <tr>
+            <td colspan="6" class="text-dim" style="text-align: center; padding: 1.5rem;">
+              No notifications dispatched yet. Configure Email or Pushover above and click "Send Test".
+            </td>
+          </tr>
+          {{else}}
+          {{range $h := .NotifyHistory}}
+          <tr>
+            <td class="font-mono text-dim" style="white-space: nowrap;">{{$h.Timestamp}}</td>
+            <td><span class="badge-status blue">{{$h.Channel}}</span></td>
+            <td class="font-mono" style="font-size: 0.75rem;">{{$h.Event}}</td>
+            <td>
+              <strong>{{$h.Title}}</strong>
+              <div class="text-dim" style="font-size: 0.74rem;">{{$h.Message}}</div>
+            </td>
+            <td>
+              <span class="badge-status {{if eq $h.Status "SENT"}}green{{else}}red{{end}}">{{$h.Status}}</span>
+            </td>
+            <td class="text-dim" style="font-size: 0.75rem;">{{$h.Detail}}</td>
+          </tr>
+          {{end}}
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

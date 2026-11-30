@@ -309,6 +309,13 @@ type Manager struct {
 	mockExportedDS     map[string][]*Dataset
 	snapTasks          map[string]*SnapshotTask
 	snapTaskConfigPath string
+	onTaskEvent        func(taskID, dataset, status, message string)
+}
+
+func (m *Manager) SetOnTaskEvent(fn func(taskID, dataset, status, message string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onTaskEvent = fn
 }
 
 func NewManager(mockMode bool) *Manager {

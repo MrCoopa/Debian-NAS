@@ -17,6 +17,7 @@ import (
 	"debian-nas/internal/cloudsync"
 	"debian-nas/internal/config"
 	"debian-nas/internal/disks"
+	"debian-nas/internal/notify"
 	"debian-nas/internal/shares"
 	"debian-nas/internal/system"
 	"debian-nas/internal/web"
@@ -30,6 +31,7 @@ type Server struct {
 	zfs         *zfs.Manager
 	shares      *shares.Manager
 	cloudsync   *cloudsync.Manager
+	notify      *notify.Manager
 	staticFS    fs.FS
 	web         *web.Engine
 	startTime   time.Time
@@ -55,6 +57,7 @@ func NewServer(
 		fmt.Printf("[WEB] Warning: could not initialize web template engine: %v\n", err)
 	}
 
+	mockMode := cfg == nil || cfg.MockMode
 	srv := &Server{
 		cfg:         cfg,
 		sys:         sys,
@@ -62,6 +65,7 @@ func NewServer(
 		zfs:         zm,
 		shares:      sm,
 		cloudsync:   cm,
+		notify:      notify.NewManager(mockMode, ""),
 		staticFS:    staticFS,
 		web:         webEngine,
 		startTime:   time.Now(),
@@ -74,11 +78,36 @@ func NewServer(
 			sev := "info"
 			if status == string(cloudsync.StatusFailed) {
 				sev = "error"
+				srv.notify.Notify(notify.EventCloudSyncFailed, "", "Cloud Sync Failed: "+name, message, "error")
 			} else if status == string(cloudsync.StatusSuccess) {
 				sev = "success"
+				srv.notify.Notify(notify.EventCloudSyncCompleted, "", "Cloud Sync Completed: "+name, message, "success")
 			}
 			srv.recordEvent(fmt.Sprintf("%s: %s", name, message), sev, "cloudSyncUpdate", "refreshNotifications")
 		})
+	}
+
+	if zm != nil {
+		zm.SetOnTaskEvent(func(taskID, dataset, status, message string) {
+			if status == "FAILED" {
+				srv.notify.Notify(notify.EventSnapshotFailed, "", "Snapshot Task Failed: "+dataset, message, "error")
+			} else if status == "COMPLETED" {
+				srv.notify.Notify(notify.EventSnapshotCompleted, "", "Snapshot Task Completed: "+dataset, message, "success")
+			}
+		})
+	}
+
+	if !mockMode {
+		go func() {
+			time.Sleep(3 * time.Second)
+			host := "DebianNAS"
+			if sys != nil {
+				if st := sys.GetStatus(); st != nil && st.Hostname != "" {
+					host = st.Hostname
+				}
+			}
+			srv.notify.Notify(notify.EventSystemStartup, "system-startup", fmt.Sprintf("NAS Daemon Started (%s)", host), "DebianNAS management daemon (nasd) has started and is online.", "info")
+		}()
 	}
 
 	return srv
@@ -165,12 +194,21 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/cloudsync/trigger", s.handleTriggerCloudJob)
 	mux.HandleFunc("POST /api/v1/cloudsync/abort", s.handleAbortCloudJob)
 
+	// 5.5 Notifications (Email SMTP & Pushover)
+	mux.HandleFunc("GET /api/v1/notifications/config", s.handleGetNotifyConfig)
+	mux.HandleFunc("POST /api/v1/notifications/config", s.handleSaveNotifyConfig)
+	mux.HandleFunc("POST /api/v1/notifications/test", s.handleTestNotifyChannel)
+
 	// 6. UI Endpoints (Go Templates + HTMX + Idiomorph)
 	if s.web != nil {
 		mux.HandleFunc("GET /ui/partials/system", s.handleUIPartialSystem)
 		mux.HandleFunc("GET /ui/partials/topbar", s.handleUIPartialTop)
 		mux.HandleFunc("GET /ui/partials/notifications", s.handleUIPartialNotifications)
 		mux.HandleFunc("POST /ui/actions/notifications/clear", s.handleUIActionClearNotifications)
+		mux.HandleFunc("GET /ui/partials/notification-settings", s.handleUIPartialNotificationSettings)
+		mux.HandleFunc("POST /ui/actions/notifications/save", s.handleUIActionSaveNotificationSettings)
+		mux.HandleFunc("POST /ui/actions/notifications/test", s.handleUIActionTestNotificationChannel)
+		mux.HandleFunc("POST /ui/actions/notifications/history/clear", s.handleUIActionClearNotificationHistory)
 		mux.HandleFunc("GET /ui/partials/pools", s.handleUIPartialPools)
 		mux.HandleFunc("GET /ui/partials/disks", s.handleUIPartialDisks)
 		mux.HandleFunc("GET /ui/partials/datasets", s.handleUIPartialDatasets)
@@ -1938,3 +1976,55 @@ func (s *Server) handleDeleteSnapshotTask(w http.ResponseWriter, r *http.Request
 	}
 	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
 }
+
+func (s *Server) handleGetNotifyConfig(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		s.jsonResponse(w, http.StatusOK, notify.DefaultConfig())
+		return
+	}
+	s.jsonResponse(w, http.StatusOK, map[string]any{
+		"config":             s.notify.GetSafeConfig(),
+		"has_email_password": s.notify.HasEmailPassword(),
+		"has_pushover_token": s.notify.HasPushoverToken(),
+		"history":            s.notify.GetHistory(),
+	})
+}
+
+func (s *Server) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Notification engine not initialized")
+		return
+	}
+	var cfg notify.Config
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		s.errorResponse(w, http.StatusBadRequest, "Invalid JSON payload: "+err.Error())
+		return
+	}
+	if err := s.notify.SaveConfig(cfg); err != nil {
+		s.errorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (s *Server) handleTestNotifyChannel(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Notification engine not initialized")
+		return
+	}
+	channel := strings.TrimSpace(r.URL.Query().Get("channel"))
+	if channel == "" && r.Body != nil {
+		var req struct {
+			Channel string `json:"channel"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			channel = strings.TrimSpace(req.Channel)
+		}
+	}
+	if err := s.notify.SendTestChannel(channel); err != nil {
+		s.errorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "sent", "channel": channel})
+}
+

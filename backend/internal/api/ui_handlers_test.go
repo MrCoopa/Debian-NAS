@@ -1660,6 +1660,56 @@ func TestUI_Security_PasswordVerificationAndActionProtection(t *testing.T) {
 	}
 }
 
+func TestUI_NotificationSettingsSaveAndTest(t *testing.T) {
+	srv := createTestServer(t)
+	handler := srv.Routes()
+
+	form := url.Values{
+		"email_enabled":             {"true"},
+		"smtp_host":                 {"smtp.example.org"},
+		"smtp_port":                 {"587"},
+		"smtp_username":             {"nas@example.org"},
+		"smtp_password":             {"smtp-secret-123"},
+		"from_address":              {"nas@example.org"},
+		"to_address":                {"admin@example.org"},
+		"use_tls":                   {"true"},
+		"pushover_enabled":          {"true"},
+		"pushover_user_key":         {"uQiRzpo4DXghDmr9QzzfQu27cmVRsG"},
+		"pushover_app_token":        {"azGDORePK8gMaC0QOYAMyEEuzJnyUi"},
+		"pushover_priority":         {"0"},
+		"pushover_sound":            {"pushover"},
+		"cooldown_minutes":          {"180"},
+		"evt_zfs_pool_degraded":     {"true"},
+		"evt_cloudsync_failed":      {"true"},
+		"evt_cloudsync_completed":   {"true"},
+		"evt_auth_login_failed":     {"true"},
+	}
+
+	req := httptest.NewRequest("POST", "/ui/actions/notifications/save", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /ui/actions/notifications/save returned %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "smtp.example.org") || strings.Contains(body, "smtp-secret-123") || strings.Contains(body, "azGDORePK8gMaC0QOYAMyEEuzJnyUi") {
+		t.Fatalf("unexpected notification settings HTML response (must contain host and never leak plaintext secrets)")
+	}
+
+	// Test email channel via HTMX action
+	testReq := httptest.NewRequest("POST", "/ui/actions/notifications/test?channel=email", nil)
+	testRR := httptest.NewRecorder()
+	handler.ServeHTTP(testRR, testReq)
+	if testRR.Code != http.StatusOK {
+		t.Fatalf("POST /ui/actions/notifications/test?channel=email returned %d", testRR.Code)
+	}
+	if !strings.Contains(testRR.Body.String(), "DebianNAS Test Notification") {
+		t.Fatalf("expected delivery history to include DebianNAS Test Notification")
+	}
+}
+
+
 
 
 
