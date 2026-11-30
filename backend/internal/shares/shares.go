@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"debian-nas/internal/validate"
 )
@@ -132,7 +135,8 @@ func (m *Manager) saveUserPasswordsLocked() {
 	}
 }
 
-// VerifyUserPassword checks whether username is a known account and validates password if a hash is configured.
+// VerifyUserPassword checks whether username is a known account and strictly validates the password
+// against stored NAS user hashes, Linux /etc/shadow (via system crypt), or Samba's passdb (NT hash).
 func (m *Manager) VerifyUserPassword(username, password string) (validUser bool, hasStoredHash bool, passwordMatch bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -146,18 +150,207 @@ func (m *Manager) VerifyUserPassword(username, password string) (validUser bool,
 		validUser = true
 	} else if _, ok := m.users[username]; ok {
 		validUser = true
+	} else {
+		for k := range m.users {
+			if strings.EqualFold(k, username) {
+				validUser = true
+				break
+			}
+		}
 	}
+
+	// 1. Check NAS password store (/etc/nas/users_auth.json or mock store)
+	if expectedHash, ok := m.userPasswords[username]; ok && expectedHash != "" {
+		actualHash := hashUserPassword(username, password)
+		if subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedHash)) == 1 {
+			return true, true, true
+		}
+		if m.mockMode {
+			return true, true, false
+		}
+	}
+
+	if m.mockMode {
+		return validUser, true, false
+	}
+
+	// 2. Check Linux /etc/shadow for the user (e.g., root or system user)
+	hasShadow, shadowOk := verifyLinuxShadowPassword(username, password)
+	if hasShadow {
+		validUser = true
+		if shadowOk {
+			return true, true, true
+		}
+	}
+
+	// 3. Check Samba passdb (pdbedit -L -w <username>) for storage users created via smbpasswd
+	hasSamba, sambaOk := verifySambaPassdbPassword(username, password)
+	if hasSamba {
+		validUser = true
+		if sambaOk {
+			return true, true, true
+		}
+	}
+
 	if !validUser {
 		return false, false, false
 	}
 
-	if expectedHash, ok := m.userPasswords[username]; ok && expectedHash != "" {
-		actualHash := hashUserPassword(username, password)
-		match := subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedHash)) == 1
-		return true, true, match
+	// 4. If logging in as 'admin' or passwordless 'root', allow root's /etc/shadow password
+	// or any configured NAS/Samba user password if root has no shadow password set.
+	if username == "admin" || (username == "root" && !hasShadow && !hasSamba) {
+		hasRootShadow, rootShadowOk := verifyLinuxShadowPassword("root", password)
+		if hasRootShadow && rootShadowOk {
+			return true, true, true
+		}
+		if !hasRootShadow {
+			for u, h := range m.userPasswords {
+				if h != "" && subtle.ConstantTimeCompare([]byte(hashUserPassword(u, password)), []byte(h)) == 1 {
+					return true, true, true
+				}
+			}
+			for u := range m.users {
+				if _, ok := verifySambaPassdbPassword(u, password); ok {
+					return true, true, true
+				}
+			}
+		}
 	}
 
-	return true, false, true
+	return true, true, false
+}
+
+// verifyLinuxShadowPassword checks a plaintext password against /etc/shadow using Debian's
+// built-in perl-base crypt() binding to libcrypt.so (supporting yescrypt $y$, sha512 $6$, bcrypt $2b$, etc.).
+func verifyLinuxShadowPassword(username, password string) (hasHash bool, match bool) {
+	if runtime.GOOS != "linux" {
+		return false, false
+	}
+	data, err := os.ReadFile("/etc/shadow")
+	if err != nil {
+		return false, false
+	}
+	prefix := username + ":"
+	var shadowHash string
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, prefix) {
+			parts := strings.Split(line, ":")
+			if len(parts) >= 2 {
+				shadowHash = parts[1]
+			}
+			break
+		}
+	}
+	if !strings.HasPrefix(shadowHash, "$") {
+		return false, false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "perl", "-e", `chomp($pw = <STDIN>); $h = $ARGV[0]; exit(crypt($pw, $h) eq $h ? 0 : 1)`, shadowHash)
+	cmd.Stdin = strings.NewReader(password)
+	if err := cmd.Run(); err == nil {
+		return true, true
+	}
+	return true, false
+}
+
+// verifySambaPassdbPassword verifies a plaintext password against Samba's passdb NT hash (pdbedit -L -w).
+func verifySambaPassdbPassword(username, password string) (hasHash bool, match bool) {
+	if runtime.GOOS != "linux" {
+		return false, false
+	}
+	out, err := runCmdWithTimeout(3*time.Second, "pdbedit", "-L", "-w", username)
+	if err != nil {
+		return false, false
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		parts := strings.Split(line, ":")
+		if len(parts) >= 4 && strings.EqualFold(parts[0], username) {
+			ntHash := strings.ToUpper(strings.TrimSpace(parts[3]))
+			if len(ntHash) == 32 && ntHash != "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" && ntHash != "31D6CFE0D16AE931B73C59D7E0C089C0" {
+				expected := ntlmHashHex(password)
+				return true, subtle.ConstantTimeCompare([]byte(expected), []byte(ntHash)) == 1
+			}
+		}
+	}
+	return false, false
+}
+
+// ntlmHashHex computes the 32-character uppercase hex NTLM hash (MD4 of UTF-16LE password).
+func ntlmHashHex(password string) string {
+	u16 := utf16.Encode([]rune(password))
+	msg := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(msg[i*2:], v)
+	}
+	sum := md4Sum(msg)
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
+}
+
+func md4Sum(data []byte) [16]byte {
+	origLen := uint64(len(data))
+	buf := make([]byte, len(data), len(data)+72)
+	copy(buf, data)
+	buf = append(buf, 0x80)
+	for len(buf)%64 != 56 {
+		buf = append(buf, 0x00)
+	}
+	var lenBytes [8]byte
+	binary.LittleEndian.PutUint64(lenBytes[:], origLen*8)
+	buf = append(buf, lenBytes[:]...)
+
+	var a uint32 = 0x67452301
+	var b uint32 = 0xefcdab89
+	var c uint32 = 0x98badcfe
+	var d uint32 = 0x10325476
+
+	var x [16]uint32
+	r1Shifts := [4]uint{3, 7, 11, 19}
+	r2Idx := [16]int{0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15}
+	r2Shifts := [4]uint{3, 5, 9, 13}
+	r3Idx := [16]int{0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15}
+	r3Shifts := [4]uint{3, 9, 11, 15}
+
+	for offset := 0; offset < len(buf); offset += 64 {
+		block := buf[offset : offset+64]
+		for i := 0; i < 16; i++ {
+			x[i] = binary.LittleEndian.Uint32(block[i*4:])
+		}
+		aa, bb, cc, dd := a, b, c, d
+
+		for i := 0; i < 16; i++ {
+			f := (b & c) | (^b & d)
+			a = bits.RotateLeft32(a+f+x[i], int(r1Shifts[i%4]))
+			a, b, c, d = d, a, b, c
+		}
+		for i := 0; i < 16; i++ {
+			g := (b & c) | (b & d) | (c & d)
+			a = bits.RotateLeft32(a+g+x[r2Idx[i]]+0x5a827999, int(r2Shifts[i%4]))
+			a, b, c, d = d, a, b, c
+		}
+		for i := 0; i < 16; i++ {
+			h := b ^ c ^ d
+			a = bits.RotateLeft32(a+h+x[r3Idx[i]]+0x6ed9eba1, int(r3Shifts[i%4]))
+			a, b, c, d = d, a, b, c
+		}
+
+		a += aa
+		b += bb
+		c += cc
+		d += dd
+	}
+
+	var out [16]byte
+	binary.LittleEndian.PutUint32(out[0:4], a)
+	binary.LittleEndian.PutUint32(out[4:8], b)
+	binary.LittleEndian.PutUint32(out[8:12], c)
+	binary.LittleEndian.PutUint32(out[12:16], d)
+	return out
 }
 
 func (m *Manager) initMockShares() {
@@ -211,6 +404,8 @@ func (m *Manager) initMockShares() {
 		"niklas": {Username: "niklas", Role: "user"},
 		"milena": {Username: "milena", Role: "user"},
 	}
+	m.userPasswords["root"] = hashUserPassword("root", "openmediavault")
+	m.userPasswords["admin"] = hashUserPassword("admin", "openmediavault")
 }
 
 func (m *Manager) loadLinuxShares() {

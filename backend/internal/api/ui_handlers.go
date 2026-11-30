@@ -806,8 +806,8 @@ func (s *Server) setHXTrigger(w http.ResponseWriter, toastMsg, toastType string,
 // ==============================================================================
 
 func (s *Server) handleUILogin(w http.ResponseWriter, r *http.Request) {
-	// If already authenticated and not switching user, redirect to /
-	if r.URL.Query().Get("switch") == "" {
+	// If already authenticated and neither switching user nor showing a login error, redirect to /
+	if r.URL.Query().Get("switch") == "" && r.URL.Query().Get("error") == "" {
 		if c, err := r.Cookie("nas_user"); err == nil && strings.TrimSpace(c.Value) != "" {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
@@ -829,41 +829,55 @@ func (s *Server) handleUILogin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) clearAuthCookies(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "nas_user",
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "nas_session",
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
+
 func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	username := strings.ToLower(strings.TrimSpace(r.FormValue("username")))
 	password := r.FormValue("password")
 
 	if username == "" || strings.TrimSpace(password) == "" {
+		s.clearAuthCookies(w)
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
 	}
 
 	validUser := false
-	hasStoredHash := false
 	passwordMatch := false
 	if s.shares != nil {
-		validUser, hasStoredHash, passwordMatch = s.shares.VerifyUserPassword(username, password)
+		validUser, _, passwordMatch = s.shares.VerifyUserPassword(username, password)
 	} else if username == "root" || username == "admin" {
 		validUser = true
-		passwordMatch = true
 	}
 
 	if !validUser {
+		s.clearAuthCookies(w)
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
 	}
 
-	if hasStoredHash {
-		if !passwordMatch {
-			http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
-			return
-		}
-	} else if s.cfg != nil && s.cfg.AuthToken != "" {
-		if password != s.cfg.AuthToken {
-			http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
-			return
-		}
+	tokenMatch := s.cfg != nil && s.cfg.AuthToken != "" && password == s.cfg.AuthToken
+	if !passwordMatch && !tokenMatch {
+		s.clearAuthCookies(w)
+		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
+		return
 	}
 
 	// Valid login! Set cookie for 3 hours (10800s)

@@ -1563,14 +1563,20 @@ func TestUI_Security_PasswordVerificationAndActionProtection(t *testing.T) {
 		t.Fatalf("expected 401 Unauthorized for unauthenticated /ui/partials/cloudsync-tasks, got %d", unauthPartialRR.Code)
 	}
 
-	// 2. Login with empty password or wrong password must fail
+	// 2. Login with empty password or wrong password must fail (even when AuthToken == "")
+	srv.cfg.AuthToken = ""
 	emptyLogin := url.Values{"username": {"root"}, "password": {""}}
 	emptyReq := httptest.NewRequest("POST", "/login", strings.NewReader(emptyLogin.Encode()))
 	emptyReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	emptyRR := httptest.NewRecorder()
 	handler.ServeHTTP(emptyRR, emptyReq)
-	if len(emptyRR.Result().Cookies()) != 0 {
-		t.Fatalf("expected no session cookies on empty password login")
+	if loc := emptyRR.Header().Get("Location"); !strings.Contains(loc, "/login?error=invalid") {
+		t.Fatalf("expected redirect to /login?error=invalid on empty password, got %q", loc)
+	}
+	for _, c := range emptyRR.Result().Cookies() {
+		if c.MaxAge > 0 || c.Value != "" {
+			t.Fatalf("expected cleared cookies on empty password login, got %+v", c)
+		}
 	}
 
 	wrongLogin := url.Values{"username": {"root"}, "password": {"wrong-password"}}
@@ -1578,9 +1584,25 @@ func TestUI_Security_PasswordVerificationAndActionProtection(t *testing.T) {
 	wrongReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	wrongRR := httptest.NewRecorder()
 	handler.ServeHTTP(wrongRR, wrongReq)
-	if len(wrongRR.Result().Cookies()) != 0 {
-		t.Fatalf("expected no session cookies on wrong password login")
+	if loc := wrongRR.Header().Get("Location"); !strings.Contains(loc, "/login?error=invalid") {
+		t.Fatalf("expected redirect to /login?error=invalid on wrong password, got %q", loc)
 	}
+	for _, c := range wrongRR.Result().Cookies() {
+		if c.MaxAge > 0 || c.Value != "" {
+			t.Fatalf("expected cleared cookies on wrong password login, got %+v", c)
+		}
+	}
+
+	wrongUserLogin := url.Values{"username": {"niklas"}, "password": {"any-unconfigured-password"}}
+	wrongUserReq := httptest.NewRequest("POST", "/login", strings.NewReader(wrongUserLogin.Encode()))
+	wrongUserReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	wrongUserRR := httptest.NewRecorder()
+	handler.ServeHTTP(wrongUserRR, wrongUserReq)
+	if loc := wrongUserRR.Header().Get("Location"); !strings.Contains(loc, "/login?error=invalid") {
+		t.Fatalf("expected redirect to /login?error=invalid for unverified user password, got %q", loc)
+	}
+
+	srv.cfg.AuthToken = "super-secret-nas-token"
 
 	// 3. Set user password for admin and log in with the correct password
 	if err := srv.shares.SetUserPassword("admin", "MyStrongPass123!"); err != nil {
