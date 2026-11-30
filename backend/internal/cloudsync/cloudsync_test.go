@@ -1,7 +1,10 @@
 package cloudsync
 
 import (
+	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -282,6 +285,81 @@ func TestCloudSync_SftpKnownHostsAndOutputSanitizer(t *testing.T) {
 	if strings.Contains(cleaned, "Usage:") || strings.Contains(cleaned, "Flags:") {
 		t.Errorf("expected cleaned error to strip usage flags, got: %q", cleaned)
 	}
+
+	// Test timestamped NOTICE stats line from --stats-one-line --stats-log-level NOTICE
+	noticeOneLine := "2026/11/30 03:15:22 NOTICE:    14.500 GiB / 14.500 GiB, 100%, 38.200 MiB/s, ETA 0s (xfr#412/412)\n"
+	if got := summarizeRcloneSuccessOutput(noticeOneLine, false); got != "Completed: 14.500 GiB / 14.500 GiB, 100%, 38.200 MiB/s, ETA 0s (xfr#412/412)" {
+		t.Fatalf("unexpected one-line NOTICE summary: %q", got)
+	}
 }
+
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	mode := os.Getenv("GO_HELPER_MODE")
+	switch mode {
+	case "large_stderr":
+		// Write >256 KB to stderr (4x the 64 KB pipe buffer) while keeping stdout open and silent.
+		// Previously io.MultiReader(stdout, stderr) blocked on stdout and deadlocked the child process on stderr write.
+		for i := 1; i <= 3000; i++ {
+			fmt.Fprintf(os.Stderr, "2026/11/30 09:00:00 NOTICE:   %d MiB / 3000 MiB, %d%%, 50.0 MiB/s, ETA 10s (xfr#%d/3000)\n", i, (i*100)/3000, i)
+		}
+		os.Exit(0)
+	case "stalled_zero_speed":
+		for i := 0; i < 100; i++ {
+			fmt.Fprintf(os.Stderr, "2026/11/30 09:00:00 NOTICE:   100 MiB / 500 MiB, 20%%, 0 B/s, ETA -\n")
+			time.Sleep(15 * time.Millisecond)
+		}
+		os.Exit(0)
+	}
+	os.Exit(0)
+}
+
+func TestCloudSync_ExecuteRcloneCmd_LargeStderrAndWatchdog(t *testing.T) {
+	m := NewManager(true, "")
+	job := &SyncJob{
+		ID:     "job-pipe-test",
+		Name:   "Hetzner Large Sync",
+		Status: StatusRunning,
+	}
+
+	// 1. Large stderr stream (>256 KB) must not deadlock and must update live LastMessage
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	cmd1 := exec.CommandContext(ctx1, os.Args[0], "-test.run=TestHelperProcess")
+	cmd1.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_MODE=large_stderr")
+
+	outStr, stalledReason, err := m.executeRcloneCmd(ctx1, cancel1, job.ID, job, cmd1, false)
+	if err != nil {
+		t.Fatalf("executeRcloneCmd large_stderr failed: %v", err)
+	}
+	if stalledReason != "" {
+		t.Fatalf("unexpected stalledReason: %q", stalledReason)
+	}
+	if !strings.HasPrefix(job.LastMessage, "Syncing: 3000 MiB / 3000 MiB, 100%") {
+		t.Fatalf("expected live progress LastMessage to reach 100%%, got %q", job.LastMessage)
+	}
+	summary := summarizeRcloneSuccessOutput(outStr, false)
+	if !strings.HasPrefix(summary, "Completed: 3000 MiB / 3000 MiB, 100%") {
+		t.Fatalf("expected clean completion summary, got %q", summary)
+	}
+
+	// 2. Stalled transfer (0 B/s with identical byte count) must be terminated by watchdog
+	origStall := rcloneStallTimeout
+	rcloneStallTimeout = 60 * time.Millisecond
+	defer func() { rcloneStallTimeout = origStall }()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	cmd2 := exec.CommandContext(ctx2, os.Args[0], "-test.run=TestHelperProcess")
+	cmd2.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_MODE=stalled_zero_speed")
+
+	_, stalledReason2, _ := m.executeRcloneCmd(ctx2, cancel2, job.ID, job, cmd2, false)
+	if !strings.Contains(stalledReason2, "transfer stalled") {
+		t.Fatalf("expected watchdog to report stalled transfer, got %q", stalledReason2)
+	}
+}
+
 
 

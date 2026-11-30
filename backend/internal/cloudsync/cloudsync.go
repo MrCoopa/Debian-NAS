@@ -265,6 +265,11 @@ type runningTask struct {
 	cancel context.CancelFunc
 }
 
+var (
+	rcloneNoOutputTimeout = 10 * time.Minute
+	rcloneStallTimeout    = 20 * time.Minute
+)
+
 type Manager struct {
 	mu           sync.RWMutex
 	eventMu      sync.RWMutex
@@ -703,8 +708,11 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 	}
 
 	if job.Status == StatusRunning {
-		m.mu.Unlock()
-		return fmt.Errorf("job is already running")
+		if _, active := m.running[jobID]; active || m.mockMode {
+			m.mu.Unlock()
+			return fmt.Errorf("job is already running")
+		}
+		job.Status = StatusIdle
 	}
 
 	if job.SourcePath != "" {
@@ -842,14 +850,22 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 		if m.rcloneConfig != "" {
 			args = append(args, "--config", m.rcloneConfig)
 		}
-		args = append(args, "--create-empty-src-dirs")
+		args = append(args,
+			"--create-empty-src-dirs",
+			"--exclude", ".zfs/**",
+			"--skip-links",
+			"--contimeout", "30s",
+			"--timeout", "5m",
+			"--retries", "3",
+			"--low-level-retries", "10",
+		)
 		if dryRun || jobSnap.DryRun {
 			args = append(args, "--dry-run")
 		}
 		if jobSnap.BandwidthLimit != "" && jobSnap.BandwidthLimit != "0" {
 			args = append(args, "--bwlimit", jobSnap.BandwidthLimit)
 		}
-		args = append(args, "--stats", "1s", "--stats-one-line")
+		args = append(args, "--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE")
 
 		cmd := exec.CommandContext(ctx, "rclone", args...)
 		m.mu.Lock()
@@ -858,98 +874,22 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 		}
 		m.mu.Unlock()
 
-		stdout, errOut := cmd.StdoutPipe()
-		stderr, errErr := cmd.StderrPipe()
-		if errOut != nil || errErr != nil {
-			out, err := cmd.CombinedOutput()
-			m.mu.Lock()
-			job.LastRun = time.Now()
-			if ctx.Err() == context.Canceled {
-				job.Status = StatusFailed
-				job.LastMessage = "Aborted by user"
-			} else if err != nil {
-				job.Status = StatusFailed
-				job.LastMessage = summarizeRcloneErrorOutput(err, string(out))
-			} else {
-				job.Status = StatusSuccess
-				msg := summarizeRcloneSuccessOutput(string(out), dryRun)
-				if forceRestorePull {
-					msg = strings.Replace(msg, "Completed", "Restore completed", 1)
-				}
-				job.LastMessage = msg
-			}
-			lastMsg := job.LastMessage
-			lastStatus := job.Status
-			m.saveJobsConfig()
-			m.mu.Unlock()
-			if (forceRestorePull || jobSnap.Direction == DirectionPull) && lastStatus == StatusSuccess && runtime.GOOS == "linux" {
-				_ = FixPermissionsPath(srcPath)
-			}
-			m.notifyJobEvent(jobID, jobSnap.Name, string(lastStatus), lastMsg)
-			return
-		}
-
-		if err := cmd.Start(); err != nil {
-			m.mu.Lock()
-			job.Status = StatusFailed
-			job.LastRun = time.Now()
-			job.LastMessage = fmt.Sprintf("Failed to start rclone: %v", err)
-			lastMsg := job.LastMessage
-			m.saveJobsConfig()
-			m.mu.Unlock()
-			m.notifyJobEvent(jobID, jobSnap.Name, string(StatusFailed), lastMsg)
-			return
-		}
-
-		var outputBuf bytes.Buffer
-		var outMu sync.Mutex
-		multi := io.MultiReader(stdout, stderr)
-		scanner := bufio.NewScanner(multi)
-		for scanner.Scan() {
-			line := scanner.Text()
-			outMu.Lock()
-			outputBuf.WriteString(line + "\n")
-			outMu.Unlock()
-
-			trim := strings.TrimSpace(line)
-			if trim == "" {
-				continue
-			}
-			lower := strings.ToLower(trim)
-			if strings.Contains(lower, "no host key validation is being performed") ||
-				strings.Contains(lower, "known_hosts_file") {
-				continue
-			}
-
-			// Capture live stats lines from rclone
-			if strings.Contains(trim, "Transferred:") || strings.Contains(trim, "ETA") || strings.Contains(trim, "%") {
-				m.mu.Lock()
-				if job.Status == StatusRunning {
-					prefix := "Syncing: "
-					if forceRestorePull {
-						prefix = "Restoring: "
-					}
-					cleanLine := strings.TrimPrefix(trim, "* ")
-					job.LastMessage = prefix + cleanLine
-				}
-				m.mu.Unlock()
-			}
-		}
-
-		err := cmd.Wait()
-		out := outputBuf.Bytes()
+		outStr, stalledReason, err := m.executeRcloneCmd(ctx, cancel, jobID, job, cmd, forceRestorePull)
 
 		m.mu.Lock()
 		job.LastRun = time.Now()
-		if ctx.Err() == context.Canceled {
+		if stalledReason != "" {
+			job.Status = StatusFailed
+			job.LastMessage = "Error: " + stalledReason
+		} else if ctx.Err() == context.Canceled {
 			job.Status = StatusFailed
 			job.LastMessage = "Aborted by user"
 		} else if err != nil {
 			job.Status = StatusFailed
-			job.LastMessage = summarizeRcloneErrorOutput(err, string(out))
+			job.LastMessage = summarizeRcloneErrorOutput(err, outStr)
 		} else {
 			job.Status = StatusSuccess
-			msg := summarizeRcloneSuccessOutput(string(out), dryRun)
+			msg := summarizeRcloneSuccessOutput(outStr, dryRun)
 			if forceRestorePull {
 				msg = strings.Replace(msg, "Completed", "Restore completed", 1)
 			}
@@ -970,6 +910,202 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 	}()
 
 	return nil
+}
+
+// executeRcloneCmd runs cmd using a single combined stdout+stderr pipe (avoiding the
+// io.MultiReader(stdout, stderr) 64 KB pipe buffer deadlock), streams live rclone stats
+// updates into job.LastMessage, and terminates stalled transfers via an inactivity watchdog.
+func (m *Manager) executeRcloneCmd(ctx context.Context, cancel context.CancelFunc, jobID string, job *SyncJob, cmd *exec.Cmd, forceRestorePull bool) (string, string, error) {
+	stdout, errOut := cmd.StdoutPipe()
+	if errOut != nil {
+		out, err := cmd.CombinedOutput()
+		return string(out), "", err
+	}
+	// Share the exact same OS pipe file descriptor for both stdout and stderr so stderr
+	// is drained in real time without waiting for stdout EOF.
+	cmd.Stderr = cmd.Stdout
+
+	if err := cmd.Start(); err != nil {
+		return "", "", fmt.Errorf("failed to start rclone: %w", err)
+	}
+
+	var outputBuf bytes.Buffer
+	var outMu sync.Mutex
+	now := time.Now()
+	lastOutputAt := now
+	lastProgressAt := now
+	lastStatsLine := ""
+
+	var stallMu sync.Mutex
+	stalledReason := ""
+	watchdogDone := make(chan struct{})
+
+	go func() {
+		interval := 5 * time.Second
+		if rcloneNoOutputTimeout < interval {
+			interval = rcloneNoOutputTimeout / 2
+		}
+		if rcloneStallTimeout < interval {
+			interval = rcloneStallTimeout / 2
+		}
+		if interval < 10*time.Millisecond {
+			interval = 10 * time.Millisecond
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-watchdogDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				tNow := time.Now()
+				outMu.Lock()
+				sinceOut := tNow.Sub(lastOutputAt)
+				sinceProg := tNow.Sub(lastProgressAt)
+				outMu.Unlock()
+
+				if sinceOut > rcloneNoOutputTimeout {
+					stallMu.Lock()
+					stalledReason = fmt.Sprintf("transfer stalled (no output from rclone for %s)", rcloneNoOutputTimeout.Round(time.Second))
+					stallMu.Unlock()
+					if cancel != nil {
+						cancel()
+					}
+					if cmd.Process != nil {
+						_ = cmd.Process.Kill()
+					}
+					return
+				}
+				if sinceProg > rcloneStallTimeout {
+					stallMu.Lock()
+					stalledReason = fmt.Sprintf("transfer stalled (0 B/s for %s, SFTP connection timed out)", rcloneStallTimeout.Round(time.Second))
+					stallMu.Unlock()
+					if cancel != nil {
+						cancel()
+					}
+					if cmd.Process != nil {
+						_ = cmd.Process.Kill()
+					}
+					return
+				}
+			}
+		}
+	}()
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	scanner.Split(scanLinesOrCR)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		trim := strings.TrimSpace(line)
+		if trim == "" {
+			continue
+		}
+
+		tNow := time.Now()
+		outMu.Lock()
+		lastOutputAt = tNow
+		if outputBuf.Len() > 64*1024 {
+			b := outputBuf.Bytes()
+			keep := append([]byte(nil), b[len(b)-32*1024:]...)
+			outputBuf.Reset()
+			outputBuf.Write(keep)
+		}
+		outputBuf.WriteString(trim + "\n")
+		outMu.Unlock()
+
+		lower := strings.ToLower(trim)
+		if strings.Contains(lower, "no host key validation is being performed") ||
+			strings.Contains(lower, "known_hosts_file") {
+			continue
+		}
+
+		cleanLine := stripRcloneNoticePrefix(trim)
+		if strings.Contains(cleanLine, "Transferred:") || strings.Contains(cleanLine, "ETA") || strings.Contains(cleanLine, "%") {
+			cleanStats := strings.TrimSpace(strings.TrimPrefix(cleanLine, "Transferred:"))
+			outMu.Lock()
+			if cleanStats != lastStatsLine || !strings.Contains(cleanStats, "0 B/s") {
+				lastProgressAt = tNow
+				lastStatsLine = cleanStats
+			}
+			outMu.Unlock()
+
+			m.mu.Lock()
+			if job != nil && job.Status == StatusRunning {
+				prefix := "Syncing: "
+				if forceRestorePull {
+					prefix = "Restoring: "
+				}
+				job.LastMessage = prefix + cleanStats
+			}
+			m.mu.Unlock()
+		} else {
+			outMu.Lock()
+			lastProgressAt = tNow
+			outMu.Unlock()
+		}
+	}
+
+	close(watchdogDone)
+	_, _ = io.Copy(io.Discard, stdout)
+	err := cmd.Wait()
+
+	outMu.Lock()
+	outStr := outputBuf.String()
+	outMu.Unlock()
+
+	stallMu.Lock()
+	sReason := stalledReason
+	stallMu.Unlock()
+
+	return outStr, sReason, err
+}
+
+func scanLinesOrCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == '\n' {
+			line := data[:i]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			return i + 1, line, nil
+		}
+		if b == '\r' {
+			if i+1 < len(data) {
+				if data[i+1] == '\n' {
+					return i + 2, data[:i], nil
+				}
+				return i + 1, data[:i], nil
+			}
+			if !atEOF {
+				return 0, nil, nil
+			}
+			return i + 1, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+func stripRcloneNoticePrefix(line string) string {
+	s := strings.TrimSpace(line)
+	s = strings.TrimPrefix(s, "* ")
+	if idx := strings.Index(s, "NOTICE:"); idx != -1 {
+		prefix := strings.TrimSpace(s[:idx])
+		if len(prefix) >= 10 && (strings.Contains(prefix, "/") || strings.Contains(prefix, "-")) {
+			s = strings.TrimSpace(s[idx+len("NOTICE:"):])
+		}
+	}
+	return s
 }
 
 func (m *Manager) GetJob(jobID string) (*SyncJob, error) {
@@ -1265,7 +1401,7 @@ func summarizeRcloneSuccessOutput(raw string, dryRun bool) string {
 			strings.Contains(lower, "known_hosts_file") {
 			continue
 		}
-		kept = append(kept, trim)
+		kept = append(kept, stripRcloneNoticePrefix(trim))
 	}
 	if len(kept) == 0 {
 		return "Completed successfully"
@@ -1273,7 +1409,8 @@ func summarizeRcloneSuccessOutput(raw string, dryRun bool) string {
 
 	for i := len(kept) - 1; i >= 0; i-- {
 		l := kept[i]
-		if strings.Contains(l, "Transferred:") && (strings.Contains(l, "100%") || strings.Contains(l, "/") || strings.Contains(l, "Bytes")) {
+		if (strings.Contains(l, "Transferred:") && (strings.Contains(l, "100%") || strings.Contains(l, "/") || strings.Contains(l, "Bytes"))) ||
+			(strings.Contains(l, "ETA") && strings.Contains(l, "/")) {
 			clean := strings.TrimPrefix(l, "* ")
 			clean = strings.TrimSpace(strings.TrimPrefix(clean, "Transferred:"))
 			return "Completed: " + clean
