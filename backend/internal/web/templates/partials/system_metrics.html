@@ -242,14 +242,40 @@
     </div>
 
     <!-- 5. Updates Available Tile -->
-    <div class="omv-card omv-info-tile">
-      <svg class="omv-tile-icon" viewBox="0 0 24 24" fill="currentColor">
+    <div class="omv-card omv-info-tile"
+         @click="setTab('system')"
+         style="cursor: pointer; {{if and .UpdateStatus .UpdateStatus.UpdateAvailable}}border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.08);{{end}}"
+         title="{{if .UpdateStatus}}Last checked: {{.UpdateStatus.GetLastCheckedText}} — Click to manage updates{{else}}Click to check for updates{{end}}">
+      <svg class="omv-tile-icon" viewBox="0 0 24 24" fill="currentColor"
+           style="{{if and .UpdateStatus .UpdateStatus.UpdateAvailable}}color: #f59e0b;{{else if and .UpdateStatus (eq .UpdateStatus.State "ERROR")}}color: #ef4444;{{else if and .UpdateStatus (or (eq .UpdateStatus.State "INSTALLING") (eq .UpdateStatus.State "RESTARTING") (eq .UpdateStatus.State "CHECKING"))}}color: #38bdf8;{{else}}color: #10b981;{{end}}">
         <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
       </svg>
-      <div class="omv-tile-meta">
+      <div class="omv-tile-meta" style="flex: 1; min-width: 0;">
         <span class="omv-tile-title">Updates available</span>
-        <span class="omv-tile-val">No (System up to date)</span>
+        {{if .UpdateStatus}}
+          {{if .UpdateStatus.UpdateAvailable}}
+            <span class="omv-tile-val" style="color: #fcd34d;">
+              Yes ({{if gt .UpdateStatus.CommitsBehind 0}}{{.UpdateStatus.CommitsBehind}} new{{else}}{{.UpdateStatus.LatestShort}}{{end}} &rarr; {{.UpdateStatus.LatestShort}})
+            </span>
+          {{else if or (eq .UpdateStatus.State "INSTALLING") (eq .UpdateStatus.State "RESTARTING") (eq .UpdateStatus.State "CHECKING")}}
+            <span class="omv-tile-val" style="color: #38bdf8;">{{.UpdateStatus.StepMessage}}</span>
+          {{else if eq .UpdateStatus.State "ERROR"}}
+            <span class="omv-tile-val" style="color: #fca5a5;">Check failed (click for details)</span>
+          {{else}}
+            <span class="omv-tile-val">No (System up to date{{if .UpdateStatus.CurrentShort}} &bull; {{.UpdateStatus.CurrentShort}}{{end}})</span>
+          {{end}}
+        {{else}}
+          <span class="omv-tile-val">No (System up to date)</span>
+        {{end}}
       </div>
+      {{if and .UpdateStatus .UpdateStatus.UpdateAvailable}}
+        <button type="button"
+                class="btn btn-primary btn-sm"
+                @click.stop="setTab('system')"
+                style="padding: 2px 8px; font-size: 0.70rem; background: #d97706; border-color: #f59e0b; flex-shrink: 0;">
+          Update
+        </button>
+      {{end}}
     </div>
 
   </div>
