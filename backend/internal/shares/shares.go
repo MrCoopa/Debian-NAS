@@ -555,6 +555,36 @@ func (m *Manager) ListNfs() ([]*NfsExport, error) {
 	return list, nil
 }
 
+func isManagedSmbGlobalLine(lower string) bool {
+	for _, prefix := range []string{
+		"map to guest",
+		"usershare allow guests",
+		"browseable",
+		"server min protocol",
+		"client min protocol",
+		"socket options",
+		"deadtime",
+		"keepalive",
+		"max open files",
+		"aio read size",
+		"aio write size",
+		"use sendfile",
+		"min receivefile size",
+		"getwd cache",
+		"load printers",
+		"printing",
+		"printcap name",
+		"disable spoolss",
+		"show add printer wizard",
+		"ntlm auth",
+	} {
+		if strings.HasPrefix(lower, prefix+" =") || strings.HasPrefix(lower, prefix+"=") {
+			return true
+		}
+	}
+	return false
+}
+
 // normalizeMainSmbConf keeps all [global] settings inside [global] and places the
 // nas-shares.conf include immediately after the [global] section (before any
 // subsequent [homes]/[printers] sections) so [global] parameters never bleed into shares.
@@ -574,9 +604,7 @@ func normalizeMainSmbConf(content string) string {
 			strings.Contains(trimmed, "Dynamic Debian NAS shares") {
 			continue
 		}
-		if inGlobal && (strings.HasPrefix(lower, "map to guest") ||
-			lower == "usershare allow guests = yes" ||
-			lower == "browseable = yes") {
+		if inGlobal && isManagedSmbGlobalLine(lower) {
 			continue
 		}
 		cleanLines = append(cleanLines, line)
@@ -601,6 +629,21 @@ func normalizeMainSmbConf(content string) string {
 	globalOpts := []string{
 		"   map to guest = Bad User",
 		"   usershare allow guests = yes",
+		"   server min protocol = SMB2",
+		"   ntlm auth = ntlmv2-only",
+		"   socket options = TCP_NODELAY IPTOS_LOWDELAY",
+		"   deadtime = 15",
+		"   keepalive = 30",
+		"   max open files = 65535",
+		"   aio read size = 1",
+		"   aio write size = 1",
+		"   use sendfile = yes",
+		"   getwd cache = yes",
+		"   load printers = no",
+		"   printing = bsd",
+		"   printcap name = /dev/null",
+		"   disable spoolss = yes",
+		"   show add printer wizard = no",
 	}
 
 	nextSectionIdx := len(cleanLines)
@@ -673,12 +716,15 @@ func (m *Manager) syncSambaMasterConfig() error {
 		_, _ = runCmdWithTimeout(5*time.Second, "testparm", "-s")
 	}
 
-	// Reload smbd and nmbd so Windows clients see changes immediately
-	_, _ = runCmdWithTimeout(5*time.Second, "smbcontrol", "all", "reload-config")
-	if out, err := runCmdWithTimeout(10*time.Second, "systemctl", "reload-or-restart", "smbd"); err != nil {
-		return fmt.Errorf("failed to reload Samba (smbd): %v (%s)", err, strings.TrimSpace(string(out)))
+	// Reload smbd and nmbd cleanly without dropping existing Windows SMB sessions.
+	// Only fall back to systemctl restart if smbd is not running yet.
+	_, _ = m.execCmd(5*time.Second, "smbcontrol", "all", "reload-config")
+	if _, err := m.execCmd(5*time.Second, "systemctl", "reload", "smbd"); err != nil {
+		if out, err2 := m.execCmd(10*time.Second, "systemctl", "restart", "smbd"); err2 != nil {
+			return fmt.Errorf("failed to reload Samba (smbd): %v (%s)", err2, strings.TrimSpace(string(out)))
+		}
 	}
-	_, _ = runCmdWithTimeout(5*time.Second, "systemctl", "reload-or-restart", "nmbd")
+	_, _ = m.execCmd(5*time.Second, "systemctl", "reload", "nmbd")
 	return nil
 }
 
@@ -946,8 +992,17 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   force directory mode = 0775\n")
 	sb.WriteString("   inherit permissions = yes\n")
 	sb.WriteString("   change notify = yes\n")
-	sb.WriteString("   kernel change notify = yes\n")
+	sb.WriteString("   kernel change notify = no\n")
 	sb.WriteString("   ea support = yes\n")
+	sb.WriteString("   store dos attributes = yes\n")
+	sb.WriteString("   map archive = no\n")
+	sb.WriteString("   map hidden = no\n")
+	sb.WriteString("   map system = no\n")
+	sb.WriteString("   map readonly = no\n")
+	sb.WriteString("   strict locking = no\n")
+	sb.WriteString("   oplocks = yes\n")
+	sb.WriteString("   level2 oplocks = yes\n")
+	sb.WriteString("   kernel oplocks = no\n")
 	if s.GuestOk {
 		sb.WriteString("   force user = root\n")
 		sb.WriteString("   force group = nasusers\n")
@@ -1486,10 +1541,9 @@ func (m *Manager) FixSharePermissions(name string) error {
 	m.restorePostgresDirs(pgDirs)
 	m.permMu.Unlock()
 
-	// Touch path and reload Samba so clients see permissions immediately
+	// Touch path and reload Samba config without restarting smbd processes
 	_, _ = m.execCmd(5*time.Second, "touch", s.Path)
 	_, _ = m.execCmd(5*time.Second, "smbcontrol", "all", "reload-config")
-	_, _ = m.execCmd(10*time.Second, "systemctl", "reload-or-restart", "smbd")
 
 	return nil
 }
