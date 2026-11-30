@@ -140,6 +140,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/system/updates", s.handleGetUpdates)
 	mux.HandleFunc("POST /api/v1/system/updates/check", s.handleCheckUpdates)
 	mux.HandleFunc("POST /api/v1/system/updates/install", s.handleInstallUpdate)
+	mux.HandleFunc("POST /api/v1/system/power", s.handleSystemPower)
 
 	// 2. Disks & Standby Control (45Drives Houston Chassis & SMART)
 	mux.HandleFunc("GET /api/v1/disks", s.handleListDisks)
@@ -227,6 +228,7 @@ func (s *Server) Routes() http.Handler {
 		mux.HandleFunc("GET /ui/partials/system-updates", s.handleUIPartialSystemUpdates)
 		mux.HandleFunc("POST /ui/actions/system/updates/check", s.handleUIActionCheckUpdates)
 		mux.HandleFunc("POST /ui/actions/system/updates/install", s.handleUIActionInstallUpdate)
+		mux.HandleFunc("POST /ui/actions/system/power", s.handleUIActionSystemPower)
 		mux.HandleFunc("GET /ui/partials/pools", s.handleUIPartialPools)
 		mux.HandleFunc("GET /ui/partials/disks", s.handleUIPartialDisks)
 		mux.HandleFunc("GET /ui/partials/datasets", s.handleUIPartialDatasets)
@@ -2079,3 +2081,24 @@ func (s *Server) handleInstallUpdate(w http.ResponseWriter, r *http.Request) {
 	s.jsonResponse(w, http.StatusAccepted, s.updater.GetStatus())
 }
 
+
+func (s *Server) handleSystemPower(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	action := strings.TrimSpace(r.URL.Query().Get("action"))
+	if action == "" && r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			action = strings.TrimSpace(req.Action)
+		}
+	}
+	if s.sys == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "System collector not initialized")
+		return
+	}
+	if err := s.sys.TriggerPowerAction(action); err != nil {
+		s.errorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.jsonResponse(w, http.StatusAccepted, map[string]string{"status": "initiated", "action": action})
+}

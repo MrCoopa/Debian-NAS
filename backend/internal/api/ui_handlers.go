@@ -2757,3 +2757,27 @@ func (s *Server) handleUIActionInstallUpdate(w http.ResponseWriter, r *http.Requ
 	s.handleUIPartialSystemUpdates(w, r)
 }
 
+
+func (s *Server) handleUIActionSystemPower(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	action := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("action")))
+	if action == "" {
+		action = strings.ToLower(strings.TrimSpace(r.FormValue("action")))
+	}
+	if s.sys == nil {
+		s.setHXTrigger(w, "System collector not initialized", "error")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if err := s.sys.TriggerPowerAction(action); err != nil {
+		s.setHXTrigger(w, "Power action failed: "+err.Error(), "error")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	label := "Reboot"
+	if action == "shutdown" || action == "poweroff" {
+		label = "Shutdown"
+	}
+	s.setHXTrigger(w, label+" initiated — the NAS will be unreachable in a few seconds", "info")
+	w.WriteHeader(http.StatusOK)
+}

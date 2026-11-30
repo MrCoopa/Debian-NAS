@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"net"
 	"os"
@@ -159,6 +160,7 @@ type Collector struct {
 	memInfoPath     string
 	mockArcMax      uint64
 	mockArcMin      uint64
+	powerExecFn     func(action string) error
 }
 
 type cpuStatSnapshot struct {
@@ -1167,4 +1169,52 @@ func formatRate(bps float64) string {
 	} else {
 		return fmt.Sprintf("%.2f Mb/s", bps/(1024*1024)*8)
 	}
+}
+
+// TriggerPowerAction initiates a host reboot ("reboot") or poweroff ("shutdown").
+// Execution is deferred slightly so the HTTP response and UI toast reach the browser first.
+func (c *Collector) TriggerPowerAction(action string) error {
+	norm := strings.ToLower(strings.TrimSpace(action))
+	if norm == "poweroff" {
+		norm = "shutdown"
+	}
+	if norm != "reboot" && norm != "shutdown" {
+		return fmt.Errorf("invalid power action '%s' (expected reboot or shutdown)", action)
+	}
+
+	c.mu.Lock()
+	execFn := c.powerExecFn
+	mock := c.mockMode
+	c.mu.Unlock()
+
+	if execFn != nil {
+		return execFn(norm)
+	}
+	if mock || runtime.GOOS != "linux" {
+		log.Printf("[SYSTEM] Power action '%s' simulated (mockMode=%v, os=%s)", norm, mock, runtime.GOOS)
+		return nil
+	}
+
+	log.Printf("[SYSTEM] Initiating host %s in 1 second...", norm)
+	go func(act string) {
+		time.Sleep(1200 * time.Millisecond)
+		_ = exec.Command("sync").Run()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		sysArg := "reboot"
+		sdFlag := "-r"
+		if act == "shutdown" {
+			sysArg = "poweroff"
+			sdFlag = "-h"
+		}
+		if err := exec.CommandContext(ctx, "systemctl", sysArg).Run(); err != nil {
+			log.Printf("[SYSTEM] systemctl %s failed (%v), falling back to shutdown %s now", sysArg, err, sdFlag)
+			if err2 := exec.CommandContext(ctx, "shutdown", sdFlag, "now").Run(); err2 != nil {
+				log.Printf("[SYSTEM] shutdown fallback failed: %v", err2)
+			}
+		}
+	}(norm)
+
+	return nil
 }

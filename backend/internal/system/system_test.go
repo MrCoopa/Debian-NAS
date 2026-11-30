@@ -151,4 +151,31 @@ func TestSystem_RealArcKernelAndModprobePersistence(t *testing.T) {
 	}
 }
 
+func TestTriggerPowerAction(t *testing.T) {
+	c := &Collector{mockMode: true}
+	var got []string
+	c.powerExecFn = func(action string) error {
+		got = append(got, action)
+		return nil
+	}
+	if err := c.TriggerPowerAction("reboot"); err != nil {
+		t.Fatalf("reboot failed: %v", err)
+	}
+	if err := c.TriggerPowerAction("poweroff"); err != nil {
+		t.Fatalf("poweroff failed: %v", err)
+	}
+	if len(got) != 2 || got[0] != "reboot" || got[1] != "shutdown" {
+		t.Fatalf("unexpected power actions: %v", got)
+	}
+	if err := c.TriggerPowerAction("hibernate"); err == nil {
+		t.Fatalf("expected invalid action to be rejected")
+	}
+
+	// Mock mode without hook must not execute anything
+	c2 := &Collector{mockMode: true}
+	if err := c2.TriggerPowerAction("shutdown"); err != nil {
+		t.Fatalf("mock shutdown failed: %v", err)
+	}
+}
+
 
