@@ -174,6 +174,7 @@ type Manager struct {
 	mockMode         bool
 	cachedDisks      map[string]*DiskInfo
 	savedConfigs     map[string]DiskPowerConfig
+	smartSerials     map[string]string
 	hdIdleConfig     string
 	configPath       string
 	customConfigPath bool
@@ -184,6 +185,7 @@ func NewManager(mockMode bool, hdIdleConfig string) *Manager {
 		mockMode:     mockMode,
 		cachedDisks:  make(map[string]*DiskInfo),
 		savedConfigs: make(map[string]DiskPowerConfig),
+		smartSerials: make(map[string]string),
 		hdIdleConfig: hdIdleConfig,
 		configPath:   "/etc/nas/disks.json",
 	}
@@ -616,10 +618,12 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 	}
 
 	byIDMap := m.buildByIDMap()
+	partUUIDMap := m.buildPartUUIDMap()
 	poolMap := m.buildDiskPoolMap()
 	sysMap := m.buildSystemDiskMap()
 	seen := make(map[string]bool)
 	var disks []*DiskInfo
+	upgradedLegacy := false
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -667,7 +671,6 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		// Read model and vendor
 		model := m.readSysfsString(filepath.Join(sysPath, "device", "model"))
 		vendor := m.readSysfsString(filepath.Join(sysPath, "device", "vendor"))
-		serial := m.readSysfsString(filepath.Join(sysPath, "device", "serial"))
 		fullModel := strings.TrimSpace(vendor + " " + model)
 		if fullModel == "" {
 			fullModel = name
@@ -675,6 +678,10 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 
 		devPath := "/dev/" + name
 		byID := byIDMap[name]
+		partUUID := partUUIDMap[name]
+		if byID == "" && partUUID != "" {
+			byID = "/dev/disk/by-partuuid/" + partUUID
+		}
 		if byID == "" {
 			byID = devPath
 		}
@@ -690,7 +697,8 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		curIOStat := readBlockDevStat(name)
 		lastIOStat := ""
 
-		existing, hasExisting := m.cachedDisks[name]
+		existing := m.findCachedDiskByIdentityLocked(name, byID, "")
+		hasExisting := existing != nil
 		if hasExisting {
 			lastIOStat = existing.LastIOStats
 		}
@@ -719,6 +727,21 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			}
 		}
 
+		smartSerial := ""
+		if m.smartSerials != nil {
+			smartSerial = m.smartSerials[devPath]
+		}
+		if smartSerial == "" && hasExisting && existing.Serial != "" {
+			smartSerial = existing.Serial
+		}
+		serial := m.resolveDiskSerial(name, sysPath, byID, smartSerial, partUUID)
+		if existing == nil && serial != "" {
+			if exBySerial := m.findCachedDiskByIdentityLocked(name, byID, serial); exBySerial != nil {
+				existing = exBySerial
+				hasExisting = true
+			}
+		}
+
 		poolName := poolMap[name]
 		if poolName == "" {
 			poolName = poolMap[filepath.Base(byID)]
@@ -743,7 +766,11 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			if saved.ExtendedPowerConditions != "" {
 				epcMode = saved.ExtendedPowerConditions
 			}
-		} else if existing, exists := m.cachedDisks[name]; exists {
+			// If this entry was previously stored under a bare sdX name or lacked ByID/Serial, upgrade it in-place
+			if (isPersistentByID(byID) && saved.ByIDPath != byID) || (serial != "" && saved.Serial != serial) || saved.Name != name {
+				upgradedLegacy = true
+			}
+		} else if hasExisting {
 			if existing.SpindownSeconds >= 0 {
 				spindownSec = existing.SpindownSeconds
 			}
@@ -762,7 +789,7 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		} else if rotational && state == StateActive {
 			advPowerMgmt = m.readHardwareAPMSafe(devPath)
 		}
-		if existing, exists := m.cachedDisks[name]; exists {
+		if hasExisting {
 			locateLed = existing.LocateLed
 			lastWakeTime = existing.LastWakeTime
 			pendingHwSync = existing.pendingHardwareSync
@@ -821,6 +848,9 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 
 		m.cachedDisks[name] = disk
 		disks = append(disks, cloneDiskInfo(disk))
+		if upgradedLegacy {
+			m.recordSavedConfigLocked(disk)
+		}
 	}
 
 	for name := range m.cachedDisks {
@@ -828,8 +858,35 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			delete(m.cachedDisks, name)
 		}
 	}
+	if upgradedLegacy && (!m.mockMode || m.customConfigPath) {
+		m.saveDiskConfigLocked()
+	}
 
 	return disks, nil
+}
+
+func (m *Manager) findCachedDiskByIdentityLocked(name, byID, serial string) *DiskInfo {
+	if isPersistentByID(byID) {
+		for _, d := range m.cachedDisks {
+			if d != nil && d.ByIDPath == byID {
+				return d
+			}
+		}
+	}
+	if serial != "" {
+		for _, d := range m.cachedDisks {
+			if d != nil && strings.EqualFold(d.Serial, serial) {
+				return d
+			}
+		}
+	}
+	if d, ok := m.cachedDisks[name]; ok && d != nil {
+		if (!isPersistentByID(byID) || !isPersistentByID(d.ByIDPath) || d.ByIDPath == byID) &&
+			(serial == "" || d.Serial == "" || strings.EqualFold(d.Serial, serial)) {
+			return d
+		}
+	}
+	return nil
 }
 
 // detectDiskBusType identifies whether a block device is connected via NVMe, an LSI/Broadcom SAS HBA (mpt3sas/mpi3mr), or onboard SATA.
@@ -980,6 +1037,16 @@ func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, r
 			}
 		}
 
+		// Capture hardware Serial Number from smartctl output (never wakes sleeping drives since -n standby is used)
+		if strings.HasPrefix(lower, "serial number:") {
+			if idx := strings.Index(line, ":"); idx >= 0 {
+				sn := strings.TrimSpace(line[idx+1:])
+				if sn != "" && m.smartSerials != nil {
+					m.smartSerials[devPath] = sn
+				}
+			}
+		}
+
 		// Check NVMe / SAS temperature lines: e.g. "Temperature: 34 Celsius" or "Current Drive Temperature: 31 C"
 		if strings.HasPrefix(lower, "temperature:") || strings.HasPrefix(lower, "current drive temperature:") {
 			parts := strings.Fields(line)
@@ -1043,8 +1110,14 @@ func (m *Manager) findDiskLocked(devPath string) *DiskInfo {
 		return nil
 	}
 	diskName := filepath.Base(devPath)
+	// First check persistent hardware identifiers (ByIDPath, Serial) before bare kernel sdX name
 	for _, d := range m.cachedDisks {
-		if d.Path == devPath || d.ByIDPath == devPath || d.Name == devPath || d.Device == devPath || d.Name == diskName {
+		if d.ByIDPath == devPath || (isPersistentByID(d.ByIDPath) && filepath.Base(d.ByIDPath) == diskName) || (d.Serial != "" && strings.EqualFold(d.Serial, devPath)) {
+			return d
+		}
+	}
+	for _, d := range m.cachedDisks {
+		if d.Path == devPath || d.Name == devPath || d.Device == devPath || d.Name == diskName {
 			return d
 		}
 	}
@@ -1667,8 +1740,27 @@ func stripPartition(name string) string {
 	return name
 }
 
+func byIDRank(entryName string) int {
+	lower := strings.ToLower(entryName)
+	switch {
+	case strings.HasPrefix(lower, "ata-"):
+		return 1
+	case strings.HasPrefix(lower, "nvme-") && !strings.HasPrefix(lower, "nvme-eui.") && !strings.HasPrefix(lower, "nvme-nvme."):
+		return 1
+	case strings.HasPrefix(lower, "scsi-s"), strings.HasPrefix(lower, "scsi-0"), strings.HasPrefix(lower, "scsi-1"), strings.HasPrefix(lower, "scsi-3"):
+		return 2
+	case strings.HasPrefix(lower, "scsi-"):
+		return 3
+	case strings.HasPrefix(lower, "wwn-"), strings.HasPrefix(lower, "nvme-eui."), strings.HasPrefix(lower, "nvme-nvme."):
+		return 4
+	default:
+		return 5
+	}
+}
+
 func (m *Manager) buildByIDMap() map[string]string {
 	res := make(map[string]string)
+	bestRank := make(map[string]int)
 	byIDDir := "/dev/disk/by-id"
 	entries, err := os.ReadDir(byIDDir)
 	if err != nil {
@@ -1676,19 +1768,130 @@ func (m *Manager) buildByIDMap() map[string]string {
 	}
 
 	for _, entry := range entries {
-		if strings.Contains(entry.Name(), "-part") {
+		eName := entry.Name()
+		if strings.Contains(eName, "-part") || strings.HasPrefix(eName, "dm-") || strings.HasPrefix(eName, "md-") || strings.HasPrefix(eName, "lvm-") {
 			continue
 		}
-		fullPath := filepath.Join(byIDDir, entry.Name())
-		target, err := os.Readlink(fullPath)
+		fullPath := filepath.ToSlash(filepath.Join(byIDDir, eName))
+		target, err := os.Readlink(filepath.Join(byIDDir, eName))
 		if err == nil {
 			devName := filepath.Base(target)
-			if _, exists := res[devName]; !exists || !strings.HasPrefix(entry.Name(), "wwn-") {
+			rank := byIDRank(eName)
+			if curRank, exists := bestRank[devName]; !exists || rank < curRank || (rank == curRank && fullPath < res[devName]) {
 				res[devName] = fullPath
+				bestRank[devName] = rank
 			}
 		}
 	}
 	return res
+}
+
+// buildPartUUIDMap maps parent block devices (e.g. "sdb", "nvme0n1") to their first partition's
+// on-disk GPT PARTUUID in /dev/disk/by-partuuid/. Because GPT PARTUUIDs live on the physical
+// disk sectors, they remain 100% immutable across reboots even if sdX letters change or VPD serials are hidden.
+func (m *Manager) buildPartUUIDMap() map[string]string {
+	res := make(map[string]string)
+	bestPartDev := make(map[string]string)
+	partDir := "/dev/disk/by-partuuid"
+	entries, err := os.ReadDir(partDir)
+	if err != nil {
+		return res
+	}
+	for _, entry := range entries {
+		uuid := strings.TrimSpace(entry.Name())
+		if uuid == "" {
+			continue
+		}
+		target, err := os.Readlink(filepath.Join(partDir, uuid))
+		if err != nil {
+			continue
+		}
+		partDev := filepath.Base(target)
+		parentDev := stripPartition(partDev)
+		if parentDev == "" || !isManagedBlockDevice(parentDev) {
+			continue
+		}
+		if prevPart, exists := bestPartDev[parentDev]; !exists || partDev < prevPart {
+			bestPartDev[parentDev] = partDev
+			res[parentDev] = uuid
+		}
+	}
+	return res
+}
+
+func readVPDSerial(sysPath string) string {
+	b, err := os.ReadFile(filepath.Join(sysPath, "device", "vpd_pg80"))
+	if err != nil || len(b) <= 4 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, ch := range b[4:] {
+		if ch >= 0x20 && ch <= 0x7E {
+			sb.WriteByte(ch)
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func readWWIDSerial(sysPath string) string {
+	raw, err := os.ReadFile(filepath.Join(sysPath, "device", "wwid"))
+	if err != nil {
+		return ""
+	}
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return ""
+	}
+	fields := strings.Fields(s)
+	if len(fields) > 1 {
+		return strings.TrimSpace(fields[len(fields)-1])
+	}
+	return s
+}
+
+func extractSerialFromByID(byID string) string {
+	if !isPersistentByID(byID) {
+		return ""
+	}
+	base := filepath.Base(filepath.ToSlash(byID))
+	if strings.HasPrefix(filepath.ToSlash(byID), "/dev/disk/by-partuuid/") {
+		return base
+	}
+	if strings.HasPrefix(base, "wwn-") || strings.HasPrefix(base, "nvme-eui.") {
+		return base
+	}
+	if idx := strings.LastIndex(base, "_"); idx > 0 && idx < len(base)-1 {
+		return strings.TrimSpace(base[idx+1:])
+	}
+	return ""
+}
+
+func (m *Manager) resolveDiskSerial(name, sysPath, byID, smartSerial, partUUID string) string {
+	if s := m.readSysfsString(filepath.Join(sysPath, "device", "serial")); s != "" {
+		return s
+	}
+	if s := m.readSysfsString(filepath.Join(sysPath, "serial")); s != "" {
+		return s
+	}
+	if s := readVPDSerial(sysPath); s != "" {
+		return s
+	}
+	if s := extractSerialFromByID(byID); s != "" && !strings.HasPrefix(s, "drive-scsi") && s != partUUID {
+		return s
+	}
+	if strings.TrimSpace(smartSerial) != "" {
+		return strings.TrimSpace(smartSerial)
+	}
+	if s := readWWIDSerial(sysPath); s != "" {
+		return s
+	}
+	if s := extractSerialFromByID(byID); s != "" {
+		return s
+	}
+	if partUUID != "" {
+		return partUUID
+	}
+	return ""
 }
 
 func (m *Manager) buildSystemDiskMap() map[string]bool {
@@ -1729,9 +1932,20 @@ func (m *Manager) readSysfsString(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
+func isPersistentByID(byIDPath string) bool {
+	p := filepath.ToSlash(strings.TrimSpace(byIDPath))
+	if p == "" {
+		return false
+	}
+	if strings.HasPrefix(p, "/dev/sd") || strings.HasPrefix(p, "/dev/nvme") || strings.HasPrefix(p, "/dev/vd") || strings.HasPrefix(p, "/dev/xvd") {
+		return false
+	}
+	return true
+}
+
 func diskConfigKey(name, byIDPath, serial string) string {
-	if byIDPath != "" && !strings.HasPrefix(byIDPath, "/dev/sd") && !strings.HasPrefix(byIDPath, "/dev/nvme") && !strings.HasPrefix(byIDPath, "/dev/vd") && !strings.HasPrefix(byIDPath, "/dev/xvd") {
-		return byIDPath
+	if isPersistentByID(byIDPath) {
+		return filepath.ToSlash(byIDPath)
 	}
 	if serial != "" {
 		return "serial:" + serial
@@ -1743,29 +1957,51 @@ func (m *Manager) lookupSavedConfigLocked(name, byIDPath, serial string) (DiskPo
 	if len(m.savedConfigs) == 0 {
 		return DiskPowerConfig{}, false
 	}
-	key := diskConfigKey(name, byIDPath, serial)
-	if cfg, ok := m.savedConfigs[key]; ok {
-		return cfg, true
+	normByID := filepath.ToSlash(strings.TrimSpace(byIDPath))
+	serial = strings.TrimSpace(serial)
+
+	// 1. Exact match by persistent key (ByIDPath or serial:<serial>)
+	key := diskConfigKey(name, normByID, serial)
+	if isPersistentByID(normByID) || serial != "" {
+		if cfg, ok := m.savedConfigs[key]; ok {
+			return cfg, true
+		}
 	}
-	if byIDPath != "" {
+
+	// 2. Match by persistent ByIDPath across all stored entries
+	if isPersistentByID(normByID) {
 		for _, cfg := range m.savedConfigs {
-			if cfg.ByIDPath == byIDPath {
+			if filepath.ToSlash(cfg.ByIDPath) == normByID {
 				return cfg, true
 			}
 		}
 	}
+
+	// 3. Match by hardware Serial or PARTUUID (including serial embedded in ByIDPath)
 	if serial != "" {
+		if cfg, ok := m.savedConfigs["serial:"+serial]; ok {
+			return cfg, true
+		}
 		for _, cfg := range m.savedConfigs {
-			if cfg.Serial != "" && cfg.Serial == serial {
+			if cfg.Serial != "" && strings.EqualFold(cfg.Serial, serial) {
+				return cfg, true
+			}
+			if byIDSerial := extractSerialFromByID(cfg.ByIDPath); byIDSerial != "" && strings.EqualFold(byIDSerial, serial) {
 				return cfg, true
 			}
 		}
 	}
+
+	// 4. Fallback to bare kernel name ("sda", "sdb", ...) ONLY for legacy entries that
+	// were saved WITHOUT a persistent ByIDPath and WITHOUT a Serial.
+	// Never match a config that belongs to a different physical disk's ByIDPath or Serial!
 	if cfg, ok := m.savedConfigs[name]; ok {
-		return cfg, true
+		if !isPersistentByID(cfg.ByIDPath) && cfg.Serial == "" {
+			return cfg, true
+		}
 	}
 	for _, cfg := range m.savedConfigs {
-		if cfg.Name != "" && cfg.Name == name {
+		if cfg.Name != "" && cfg.Name == name && !isPersistentByID(cfg.ByIDPath) && cfg.Serial == "" {
 			return cfg, true
 		}
 	}
@@ -1779,21 +2015,24 @@ func (m *Manager) recordSavedConfigLocked(d *DiskInfo) {
 	if m.savedConfigs == nil {
 		m.savedConfigs = make(map[string]DiskPowerConfig)
 	}
-	key := diskConfigKey(d.Name, d.ByIDPath, d.Serial)
+	normByID := filepath.ToSlash(strings.TrimSpace(d.ByIDPath))
+	key := diskConfigKey(d.Name, normByID, d.Serial)
 	spSec := d.SpindownSeconds
 	apm := d.AdvPowerManagement
 	epc := d.ExtendedPowerConditions
 	if epc == "" {
 		epc = d.EPCStatus
 	}
-	// Remove stale aliases pointing to the same disk under older keys
+	// Remove stale aliases pointing to the SAME physical disk under older keys.
+	// Crucially, never delete another physical disk's entry just because existing.Name == d.Name!
 	for k, existing := range m.savedConfigs {
 		if k == key {
 			continue
 		}
-		if (d.ByIDPath != "" && existing.ByIDPath == d.ByIDPath) ||
-			(d.Serial != "" && existing.Serial == d.Serial) ||
-			existing.Name == d.Name {
+		sameByID := isPersistentByID(normByID) && filepath.ToSlash(existing.ByIDPath) == normByID
+		sameSerial := d.Serial != "" && (strings.EqualFold(existing.Serial, d.Serial) || strings.EqualFold(extractSerialFromByID(existing.ByIDPath), d.Serial))
+		legacyBareName := !isPersistentByID(existing.ByIDPath) && existing.Serial == "" && existing.Name == d.Name
+		if sameByID || sameSerial || legacyBareName {
 			if apm == "" {
 				apm = existing.AdvPowerManagement
 			}
@@ -1805,7 +2044,7 @@ func (m *Manager) recordSavedConfigLocked(d *DiskInfo) {
 	}
 	m.savedConfigs[key] = DiskPowerConfig{
 		Name:                    d.Name,
-		ByIDPath:                d.ByIDPath,
+		ByIDPath:                normByID,
 		Serial:                  d.Serial,
 		SpindownSeconds:         &spSec,
 		AdvPowerManagement:      apm,
@@ -2110,6 +2349,11 @@ func (m *Manager) syncHdIdleConfigLocked() {
 			continue
 		}
 		targetDev := d.Name
+		if !m.mockMode && isPersistentByID(d.ByIDPath) {
+			if _, err := os.Stat(d.ByIDPath); err == nil {
+				targetDev = d.ByIDPath
+			}
+		}
 		if targetDev == "" {
 			targetDev = strings.TrimPrefix(d.Path, "/dev/")
 		}

@@ -70,7 +70,7 @@
             <td style="padding: 0.5rem 1rem;" @click.stop>
               <div style="display: flex; align-items: center; gap: 0.4rem;">
                 <form hx-post="/ui/actions/disks/spindown" hx-target="#disks-container" hx-swap="outerHTML" style="margin: 0;">
-                  <input type="hidden" name="path" value="{{$d.Path}}">
+                  <input type="hidden" name="path" value="{{if $d.ByIDPath}}{{$d.ByIDPath}}{{else}}{{$d.Path}}{{end}}">
                   <select name="timeout_minutes" aria-label="HDD Standby for {{$d.Name}}"
                           style="font-size: 0.75rem; padding: 0.25rem 0.5rem; background: #1a1a1a; border: 1px solid #333; color: #fff; border-radius: 4px; min-width: 120px;"
                           onchange="this.form.requestSubmit()">
@@ -80,7 +80,7 @@
                 <button type="button" class="btn btn-secondary btn-sm"
                         title="Force Standby (0W) now"
                         {{if or (eq $d.State "STANDBY") (eq $d.State "SLEEP")}}disabled{{end}}
-                        hx-post="/ui/actions/disks/standby" hx-vals='{"path": "{{$d.Path}}"}' hx-target="#disks-container" hx-swap="outerHTML">
+                        hx-post="/ui/actions/disks/standby" hx-vals='{"path": "{{if $d.ByIDPath}}{{$d.ByIDPath}}{{else}}{{$d.Path}}{{end}}"}' hx-target="#disks-container" hx-swap="outerHTML">
                   Standby
                 </button>
               </div>
@@ -88,7 +88,7 @@
             <td style="padding: 0.5rem 1rem;" @click.stop>
               <div style="display: flex; align-items: center; gap: 0.4rem;">
                 <form hx-post="/ui/actions/disks/apm" hx-target="#disks-container" hx-swap="outerHTML" style="margin: 0;">
-                  <input type="hidden" name="path" value="{{$d.Path}}">
+                  <input type="hidden" name="path" value="{{if $d.ByIDPath}}{{$d.ByIDPath}}{{else}}{{$d.Path}}{{end}}">
                   <select name="level" aria-label="APM for {{$d.Name}}"
                           style="font-size: 0.75rem; padding: 0.25rem 0.5rem; background: #1a1a1a; border: 1px solid #333; color: #fff; border-radius: 4px; min-width: 155px;"
                           onchange="this.form.requestSubmit()">
@@ -158,7 +158,7 @@
                 <div>
                   <div class="text-dim" style="font-size: 0.72rem; margin-bottom: 0.2rem;">HDD Standby:</div>
                   <form hx-post="/ui/actions/disks/spindown" hx-target="#disks-container" hx-swap="outerHTML" style="margin: 0;">
-                    <input type="hidden" name="path" value="{{$d.Path}}">
+                    <input type="hidden" name="path" value="{{if $d.ByIDPath}}{{$d.ByIDPath}}{{else}}{{$d.Path}}{{end}}">
                     <select name="timeout_minutes" style="font-size: 0.75rem; padding: 0.25rem 0.5rem; background: #1a1a1a; border: 1px solid #333; color: #fff; border-radius: 4px; width: 100%;"
                             onchange="this.form.requestSubmit()">
                       {{template "disk_spindown_options" $d}}
@@ -168,7 +168,7 @@
                 <div>
                   <div class="text-dim" style="font-size: 0.72rem; margin-bottom: 0.2rem;">Adv. Power Management (APM):</div>
                   <form hx-post="/ui/actions/disks/apm" hx-target="#disks-container" hx-swap="outerHTML" style="margin: 0;">
-                    <input type="hidden" name="path" value="{{$d.Path}}">
+                    <input type="hidden" name="path" value="{{if $d.ByIDPath}}{{$d.ByIDPath}}{{else}}{{$d.Path}}{{end}}">
                     <select name="level" style="font-size: 0.75rem; padding: 0.25rem 0.5rem; background: #1a1a1a; border: 1px solid #333; color: #fff; border-radius: 4px; width: 100%;"
                             onchange="this.form.requestSubmit()">
                       {{template "disk_apm_options" $d}}
@@ -178,7 +178,7 @@
                 <div>
                   <div class="text-dim" style="font-size: 0.72rem; margin-bottom: 0.2rem;">Extended Power Conditions (EPC):</div>
                   <form hx-post="/ui/actions/disks/epc" hx-target="#disks-container" hx-swap="outerHTML" style="margin: 0;">
-                    <input type="hidden" name="path" value="{{$d.Path}}">
+                    <input type="hidden" name="path" value="{{if $d.ByIDPath}}{{$d.ByIDPath}}{{else}}{{$d.Path}}{{end}}">
                     <div style="display: flex; align-items: center; gap: 0.4rem;">
                       <select name="mode" style="font-size: 0.75rem; padding: 0.25rem 0.5rem; background: #1a1a1a; border: 1px solid #333; color: #fff; border-radius: 4px; width: 100%;"
                               onchange="this.form.requestSubmit()">

@@ -289,3 +289,89 @@ func TestBlockIOInFlightAndSmartctlStandbyParser(t *testing.T) {
 		t.Errorf("expected ok=false when smartctl fails to detect device type on HBA")
 	}
 }
+
+func TestDiskSpindown_PreservedAcrossRebootSdXSwap(t *testing.T) {
+	tmpFile := filepath.Join(t.TempDir(), "disks.json")
+
+	// Before reboot:
+	// - sdb is the 12TB MEDIA disk (ata-TOSHIBA_MG08ACA12TE_20E0A099) -> configured with 1 Hour Spindown (3600s) + EPC
+	// - sde is a 2TB DATA disk (ata-WDC_WD20EFAX-68B29N0_WD-WCC4M124) -> configured with 30 Min Spindown (1800s)
+	// - sdc is an SSD (ata-Samsung_SSD_870_EVO_S621NJ0R100001) -> Always On (0s)
+	m1 := NewManager(true, "")
+	m1.SetConfigPath(tmpFile)
+	m1.mu.Lock()
+	m1.cachedDisks = map[string]*DiskInfo{
+		"sdb": {
+			Name:         "sdb",
+			Path:         "/dev/sdb",
+			ByIDPath:     "/dev/disk/by-id/ata-TOSHIBA_MG08ACA12TE_20E0A099",
+			Serial:       "20E0A09931AB",
+			IsRotational: true,
+			State:        StateActive,
+		},
+		"sdc": {
+			Name:         "sdc",
+			Path:         "/dev/sdc",
+			ByIDPath:     "/dev/disk/by-id/ata-Samsung_SSD_870_EVO_S621NJ0R100001",
+			Serial:       "S621NJ0R100001",
+			IsRotational: false,
+			State:        StateActive,
+		},
+		"sde": {
+			Name:         "sde",
+			Path:         "/dev/sde",
+			ByIDPath:     "/dev/disk/by-id/ata-WDC_WD20EFAX-68B29N0_WD-WCC4M124",
+			Serial:       "WD-WCC4M124",
+			IsRotational: true,
+			State:        StateActive,
+		},
+	}
+	m1.mu.Unlock()
+
+	if err := m1.SetSpindown("/dev/disk/by-id/ata-TOSHIBA_MG08ACA12TE_20E0A099", 3600); err != nil {
+		t.Fatalf("failed to set spindown for 12TB disk: %v", err)
+	}
+	if err := m1.SetEPC("/dev/disk/by-id/ata-TOSHIBA_MG08ACA12TE_20E0A099", "Enabled"); err != nil {
+		t.Fatalf("failed to set EPC for 12TB disk: %v", err)
+	}
+	if err := m1.SetSpindown("/dev/disk/by-id/ata-WDC_WD20EFAX-68B29N0_WD-WCC4M124", 1800); err != nil {
+		t.Fatalf("failed to set spindown for 2TB disk: %v", err)
+	}
+
+	// Simulate Reboot where kernel reassigns sdX device letters:
+	// - sdb is now the Samsung SSD (which was unconfigured on sdc before reboot!)
+	// - sde is now the 12TB Toshiba MEDIA disk (which was sdb before reboot!)
+	// - sdc is now the 2TB WD DATA disk (which was sde before reboot!)
+	m2 := NewManager(true, "")
+	m2.SetConfigPath(tmpFile)
+	m2.mu.Lock()
+	// 1. Samsung SSD now lands on "sdb": must NOT inherit old sdb's 3600s spindown!
+	if cfg, ok := m2.lookupSavedConfigLocked("sdb", "/dev/disk/by-id/ata-Samsung_SSD_870_EVO_S621NJ0R100001", "S621NJ0R100001"); ok {
+		t.Errorf("unconfigured SSD landing on old sdb name must not inherit sdb's config, got: %+v", cfg)
+	}
+
+	// 2. 12TB Toshiba disk now lands on "sde": must keep its 3600s spindown and EPC="Enabled"!
+	cfgToshiba, ok := m2.lookupSavedConfigLocked("sde", "/dev/disk/by-id/ata-TOSHIBA_MG08ACA12TE_20E0A099", "20E0A09931AB")
+	if !ok {
+		t.Fatalf("expected 12TB Toshiba disk config to be found by ByIDPath/Serial after sdX shift to sde")
+	}
+	if cfgToshiba.SpindownSeconds == nil || *cfgToshiba.SpindownSeconds != 3600 || cfgToshiba.ExtendedPowerConditions != "Enabled" {
+		t.Errorf("expected 12TB Toshiba disk to retain Spindown=3600 and EPC=Enabled, got: %+v", cfgToshiba)
+	}
+
+	// 3. 2TB WD disk now lands on "sdc": must keep its 1800s spindown!
+	cfgWD, ok := m2.lookupSavedConfigLocked("sdc", "/dev/disk/by-id/ata-WDC_WD20EFAX-68B29N0_WD-WCC4M124", "WD-WCC4M124")
+	if !ok {
+		t.Fatalf("expected 2TB WD disk config to be found by ByIDPath/Serial after sdX shift to sdc")
+	}
+	if cfgWD.SpindownSeconds == nil || *cfgWD.SpindownSeconds != 1800 {
+		t.Errorf("expected 2TB WD disk to retain Spindown=1800, got: %+v", cfgWD)
+	}
+	m2.mu.Unlock()
+
+	// Verify serial number extraction from /dev/disk/by-id/ fallback when sysfs serial is empty
+	if got := extractSerialFromByID("/dev/disk/by-id/ata-WDC_WD120EFBX-68B0EN0_WD-WCC4M123456"); got != "WD-WCC4M123456" {
+		t.Errorf("unexpected extracted serial: %q", got)
+	}
+}
+
