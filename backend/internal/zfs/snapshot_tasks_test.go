@@ -278,4 +278,66 @@ func TestSnapshotScheduler_EveryMinuteCronDoesNotSkipAdjacentMinutes(t *testing.
 	}
 }
 
+func TestSnapshotTasks_PruneWithPercentLeadingSchema(t *testing.T) {
+	if !matchesNamingSchema("%Y-%m-%d_daily", "2025-01-15_daily") {
+		t.Fatalf("expected 2025-01-15_daily to match %%Y-%%m-%%d_daily")
+	}
+	if matchesNamingSchema("%Y-%m-%d_daily", "manual-important-backup") {
+		t.Fatalf("expected manual-important-backup NOT to match %%Y-%%m-%%d_daily")
+	}
+	if matchesNamingSchema("%Y-%m-%d_daily", "auto-2025-01-15_00-00") {
+		t.Fatalf("expected auto-2025-01-15_00-00 NOT to match %%Y-%%m-%%d_daily")
+	}
+
+	m := NewManager(true)
+	now := time.Now()
+
+	// Add an expired manual snapshot and an expired matching daily snapshot on DATA
+	m.mu.Lock()
+	m.mockSnaps = append(m.mockSnaps,
+		&Snapshot{
+			Name:    "DATA@manual-keep-forever",
+			Dataset: "DATA",
+			Created: now.Add(-72 * time.Hour),
+		},
+		&Snapshot{
+			Name:    "DATA@2025-01-01_daily",
+			Dataset: "DATA",
+			Created: now.Add(-72 * time.Hour),
+		},
+	)
+	m.mu.Unlock()
+
+	task := &SnapshotTask{
+		Dataset:       "DATA",
+		Schedule:      "0 0 * * *",
+		LifetimeValue: 1,
+		LifetimeUnit:  "day(s)",
+		NamingSchema:  "%Y-%m-%d_daily",
+		Enabled:       true,
+	}
+	m.pruneExpiredSnapshots(task, now)
+
+	snaps, err := m.ListSnapshots()
+	if err != nil {
+		t.Fatalf("ListSnapshots failed: %v", err)
+	}
+	var foundManual, foundExpiredDaily bool
+	for _, s := range snaps {
+		if s.Name == "DATA@manual-keep-forever" {
+			foundManual = true
+		}
+		if s.Name == "DATA@2025-01-01_daily" {
+			foundExpiredDaily = true
+		}
+	}
+	if !foundManual {
+		t.Fatalf("CRITICAL: pruneExpiredSnapshots with %%Y-%%m-%%d_daily deleted unrelated manual snapshot!")
+	}
+	if foundExpiredDaily {
+		t.Fatalf("expected expired matching snapshot DATA@2025-01-01_daily to be pruned")
+	}
+}
+
+
 

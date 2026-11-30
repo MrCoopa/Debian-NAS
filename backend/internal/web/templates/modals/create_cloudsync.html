@@ -100,14 +100,14 @@
                 <label>Encryption Password</label>
                 <a href="javascript:void(0)" @click="showCloudPassword = !showCloudPassword" style="font-size: 0.70rem; color: #40c4ff; text-decoration: none;" x-text="showCloudPassword ? '🙈 Hide' : '👁️ Show'"></a>
               </div>
-              <input :type="showCloudPassword ? 'text' : 'password'" name="encryption_password" x-model="cloudSyncForm.encryption_password" placeholder="Enter passphrase" :required="cloudSyncForm.encryption_enabled && !isEditingCloudSync">
+              <input :type="showCloudPassword ? 'text' : 'password'" name="encryption_password" x-model="cloudSyncForm.encryption_password" :placeholder="isEditingCloudSync ? 'Unchanged if left blank' : 'Enter passphrase'" :required="cloudSyncForm.encryption_enabled && !isEditingCloudSync">
             </div>
             <div class="form-group">
               <div style="display: flex; justify-content: space-between; align-items: baseline;">
                 <label>Master Salt</label>
                 <a href="javascript:void(0)" @click="showCloudPassword = !showCloudPassword" style="font-size: 0.70rem; color: #40c4ff; text-decoration: none;" x-text="showCloudPassword ? '🙈 Hide' : '👁️ Show'"></a>
               </div>
-              <input :type="showCloudPassword ? 'text' : 'password'" name="encryption_salt" x-model="cloudSyncForm.encryption_salt" placeholder="Salt (optional custom string)">
+              <input :type="showCloudPassword ? 'text' : 'password'" name="encryption_salt" x-model="cloudSyncForm.encryption_salt" :placeholder="isEditingCloudSync ? 'Unchanged if left blank' : 'Salt (optional custom string)'">
             </div>
           </div>
           <div class="form-group" style="margin-bottom: 0.25rem;">

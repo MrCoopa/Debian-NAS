@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,36 +61,103 @@ type StorageUser struct {
 }
 
 type Manager struct {
-	mu           sync.RWMutex
-	mockMode     bool
-	sambaConfDir string
-	nfsConfFile  string
-	smbShares    map[string]*SmbShare
-	nfsExports   map[string]*NfsExport
-	users        map[string]StorageUser
-	runCmd       func(timeout time.Duration, name string, args ...string) ([]byte, error)
+	mu             sync.RWMutex
+	mockMode       bool
+	sambaConfDir   string
+	nfsConfFile    string
+	authConfigPath string
+	smbShares      map[string]*SmbShare
+	nfsExports     map[string]*NfsExport
+	users          map[string]StorageUser
+	userPasswords  map[string]string
+	runCmd         func(timeout time.Duration, name string, args ...string) ([]byte, error)
 }
 
 func NewManager(mockMode bool, sambaConfDir, nfsConfFile string) *Manager {
 	m := &Manager{
-		mockMode:     mockMode || runtime.GOOS != "linux",
-		sambaConfDir: sambaConfDir,
-		nfsConfFile:  nfsConfFile,
-		smbShares:    make(map[string]*SmbShare),
-		nfsExports:   make(map[string]*NfsExport),
-		users:        make(map[string]StorageUser),
-		runCmd:       runCmdWithTimeout,
+		mockMode:       mockMode || runtime.GOOS != "linux",
+		sambaConfDir:   sambaConfDir,
+		nfsConfFile:    nfsConfFile,
+		authConfigPath: "/etc/nas/users_auth.json",
+		smbShares:      make(map[string]*SmbShare),
+		nfsExports:     make(map[string]*NfsExport),
+		users:          make(map[string]StorageUser),
+		userPasswords:  make(map[string]string),
+		runCmd:         runCmdWithTimeout,
 	}
 
 	if m.mockMode {
 		m.initMockShares()
 	} else {
+		m.loadUserPasswordsLocked()
 		m.loadLinuxShares()
 		m.loadLinuxUsers()
 		m.ensureLinuxUserGroups()
 		_ = m.syncSambaMasterConfig()
 	}
 	return m
+}
+
+func hashUserPassword(username, password string) string {
+	u := strings.ToLower(strings.TrimSpace(username))
+	h := sha256.Sum256([]byte("debian-nas-auth-v1:" + u + ":" + password))
+	return hex.EncodeToString(h[:])
+}
+
+func (m *Manager) loadUserPasswordsLocked() {
+	if m.authConfigPath == "" {
+		return
+	}
+	data, err := os.ReadFile(m.authConfigPath)
+	if err != nil {
+		return
+	}
+	var loaded map[string]string
+	if err := json.Unmarshal(data, &loaded); err == nil {
+		for k, v := range loaded {
+			if k != "" && v != "" {
+				m.userPasswords[strings.ToLower(strings.TrimSpace(k))] = v
+			}
+		}
+	}
+}
+
+func (m *Manager) saveUserPasswordsLocked() {
+	if m.mockMode || m.authConfigPath == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(m.authConfigPath), 0755)
+	if data, err := json.MarshalIndent(m.userPasswords, "", "  "); err == nil {
+		_ = os.WriteFile(m.authConfigPath, data, 0600)
+	}
+}
+
+// VerifyUserPassword checks whether username is a known account and validates password if a hash is configured.
+func (m *Manager) VerifyUserPassword(username, password string) (validUser bool, hasStoredHash bool, passwordMatch bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == "" || strings.TrimSpace(password) == "" {
+		return false, false, false
+	}
+
+	if username == "root" || username == "admin" {
+		validUser = true
+	} else if _, ok := m.users[username]; ok {
+		validUser = true
+	}
+	if !validUser {
+		return false, false, false
+	}
+
+	if expectedHash, ok := m.userPasswords[username]; ok && expectedHash != "" {
+		actualHash := hashUserPassword(username, password)
+		match := subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedHash)) == 1
+		return true, true, match
+	}
+
+	return true, false, true
 }
 
 func (m *Manager) initMockShares() {
@@ -490,9 +561,11 @@ func (m *Manager) applySmbDirPermissions(s *SmbShare, recursive bool) error {
 	done := make(chan struct{})
 	go func(targetPath string) {
 		defer close(done)
+		pgDirs := m.detectPostgresDirs(targetPath)
 		_, _ = m.execCmd(60*time.Second, "chgrp", "-R", "nasusers", targetPath)
 		_, _ = m.execCmd(60*time.Second, "chmod", "-R", "g+rwX", targetPath)
 		_, _ = m.execCmd(60*time.Second, "find", targetPath, "-type", "d", "-exec", "chmod", "g+s", "{}", "+")
+		m.restorePostgresDirs(pgDirs)
 	}(s.Path)
 	select {
 	case <-done:
@@ -900,6 +973,7 @@ func (m *Manager) CreateUser(username, password, role string) error {
 
 	if m.mockMode {
 		m.users[username] = StorageUser{Username: username, Role: role}
+		m.userPasswords[username] = hashUserPassword(username, password)
 		return nil
 	}
 
@@ -933,6 +1007,8 @@ func (m *Manager) CreateUser(username, password, role string) error {
 	// 3. Set Samba password via smbpasswd (no shadow / chpasswd needed for nologin storage users)
 	if _, err := exec.LookPath("smbpasswd"); err != nil {
 		m.users[username] = StorageUser{Username: username, Role: role}
+		m.userPasswords[username] = hashUserPassword(username, password)
+		m.saveUserPasswordsLocked()
 		return nil
 	}
 
@@ -960,6 +1036,8 @@ func (m *Manager) CreateUser(username, password, role string) error {
 	_, _ = runCmdWithTimeout(5*time.Second, "smbpasswd", "-e", username)
 
 	m.users[username] = StorageUser{Username: username, Role: role}
+	m.userPasswords[username] = hashUserPassword(username, password)
+	m.saveUserPasswordsLocked()
 	return nil
 }
 
@@ -977,6 +1055,7 @@ func (m *Manager) DeleteUser(username string) error {
 
 	if m.mockMode {
 		delete(m.users, username)
+		delete(m.userPasswords, username)
 		return nil
 	}
 
@@ -990,6 +1069,8 @@ func (m *Manager) DeleteUser(username string) error {
 	}
 
 	delete(m.users, username)
+	delete(m.userPasswords, username)
+	m.saveUserPasswordsLocked()
 
 	_, _ = runCmdWithTimeout(5*time.Second, "smbpasswd", "-x", username)
 	out, err := runCmdWithTimeout(10*time.Second, "userdel", username)
@@ -1008,8 +1089,10 @@ func (m *Manager) SetUserPassword(username, password string) error {
 	defer m.mu.Unlock()
 
 	username = strings.ToLower(strings.TrimSpace(username))
-	if err := validate.Username(username); err != nil {
-		return fmt.Errorf("invalid username: %w", err)
+	if username != "root" {
+		if err := validate.Username(username); err != nil {
+			return fmt.Errorf("invalid username: %w", err)
+		}
 	}
 	if err := validate.Password(password); err != nil {
 		return fmt.Errorf("invalid password: %w", err)
@@ -1021,6 +1104,7 @@ func (m *Manager) SetUserPassword(username, password string) error {
 		} else {
 			m.users[username] = StorageUser{Username: username, Role: "user"}
 		}
+		m.userPasswords[username] = hashUserPassword(username, password)
 		return nil
 	}
 
@@ -1055,6 +1139,8 @@ func (m *Manager) SetUserPassword(username, password string) error {
 	if _, ok := m.users[username]; !ok {
 		m.users[username] = StorageUser{Username: username, Role: "user"}
 	}
+	m.userPasswords[username] = hashUserPassword(username, password)
+	m.saveUserPasswordsLocked()
 	return nil
 }
 
@@ -1144,6 +1230,7 @@ func (m *Manager) FixSharePermissions(name string) error {
 		}
 	}
 
+	pgDirs := m.detectPostgresDirs(s.Path)
 	if primaryUser != "root" {
 		_, _ = m.execCmd(15*time.Second, "chown", "-R", primaryUser+":nasusers", s.Path)
 	} else {
@@ -1151,6 +1238,7 @@ func (m *Manager) FixSharePermissions(name string) error {
 	}
 	_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", s.Path)
 	_, _ = m.execCmd(15*time.Second, "find", s.Path, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
+	m.restorePostgresDirs(pgDirs)
 
 	// Touch path and reload Samba so clients see permissions immediately
 	_, _ = m.execCmd(5*time.Second, "touch", s.Path)
@@ -1231,6 +1319,7 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 		}
 	}
 
+	pgDirs := m.detectPostgresDirs(cleanPath)
 	if primaryUser != "root" {
 		_, _ = m.execCmd(15*time.Second, "chown", "-R", primaryUser+":nasusers", cleanPath)
 	} else {
@@ -1240,6 +1329,7 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 	// 4. Permissions: full read/write for all users, setgid 2777 on directories
 	_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", cleanPath)
 	_, _ = m.execCmd(15*time.Second, "find", cleanPath, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
+	m.restorePostgresDirs(pgDirs)
 
 	// 5. Touch directory and notify NFS + Samba
 	_, _ = m.execCmd(5*time.Second, "touch", cleanPath)
@@ -1247,4 +1337,70 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 	_, _ = m.execCmd(5*time.Second, "smbcontrol", "all", "reload-config")
 
 	return nil
+}
+
+type postgresDirOwner struct {
+	path      string
+	ownerSpec string
+}
+
+func (m *Manager) detectPostgresDirs(rootPath string) []postgresDirOwner {
+	cleanRoot := filepath.Clean(rootPath)
+	info, err := os.Stat(cleanRoot)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+
+	var results []postgresDirOwner
+	var scan func(dir string, depth int)
+	scan = func(dir string, depth int) {
+		if depth > 3 {
+			return
+		}
+		if st, err := os.Stat(filepath.Join(dir, "PG_VERSION")); err == nil && !st.IsDir() {
+			ownerSpec := "70:70"
+			if out, err := m.execCmd(3*time.Second, "stat", "-c", "%u:%g", dir); err == nil {
+				spec := strings.TrimSpace(string(out))
+				if spec != "" && !strings.HasPrefix(spec, "0:") {
+					ownerSpec = spec
+				}
+			}
+			results = append(results, postgresDirOwner{path: dir, ownerSpec: ownerSpec})
+			return
+		}
+		if depth == 3 {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if name == ".zfs" || name == ".git" {
+				continue
+			}
+			scan(filepath.Join(dir, name), depth+1)
+		}
+	}
+	scan(cleanRoot, 0)
+	return results
+}
+
+func (m *Manager) restorePostgresDirs(dirs []postgresDirOwner) {
+	for _, pg := range dirs {
+		if pg.path == "" {
+			continue
+		}
+		owner := pg.ownerSpec
+		if owner == "" {
+			owner = "70:70"
+		}
+		_, _ = m.execCmd(15*time.Second, "chown", "-R", owner, pg.path)
+		_, _ = m.execCmd(15*time.Second, "chmod", "-R", "u=rwX,go=", pg.path)
+		_, _ = m.execCmd(5*time.Second, "chmod", "0700", pg.path)
+	}
 }

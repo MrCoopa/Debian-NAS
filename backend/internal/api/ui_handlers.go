@@ -832,29 +832,38 @@ func (s *Server) handleUILogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	username := strings.ToLower(strings.TrimSpace(r.FormValue("username")))
+	password := r.FormValue("password")
 
-	if username == "" {
+	if username == "" || strings.TrimSpace(password) == "" {
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
 	}
 
-	// Verify user: check root/admin or any storage user in s.shares
-	allUsers, _ := s.shares.ListUsers()
 	validUser := false
-	if username == "root" || username == "admin" {
+	hasStoredHash := false
+	passwordMatch := false
+	if s.shares != nil {
+		validUser, hasStoredHash, passwordMatch = s.shares.VerifyUserPassword(username, password)
+	} else if username == "root" || username == "admin" {
 		validUser = true
-	} else {
-		for _, u := range allUsers {
-			if strings.ToLower(u.Username) == username {
-				validUser = true
-				break
-			}
-		}
+		passwordMatch = true
 	}
 
 	if !validUser {
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
+	}
+
+	if hasStoredHash {
+		if !passwordMatch {
+			http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
+			return
+		}
+	} else if s.cfg != nil && s.cfg.AuthToken != "" {
+		if password != s.cfg.AuthToken {
+			http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
+			return
+		}
 	}
 
 	// Valid login! Set cookie for 3 hours (10800s)
@@ -867,6 +876,17 @@ func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   3 * 3600, // 3 hours
 		Expires:  time.Now().Add(3 * time.Hour),
 	})
+	if s.cfg != nil && s.cfg.AuthToken != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "nas_session",
+			Value:    s.cfg.AuthToken,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   3 * 3600,
+			Expires:  time.Now().Add(3 * time.Hour),
+		})
+	}
 
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -874,6 +894,14 @@ func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUILogout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "nas_user",
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "nas_session",
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,

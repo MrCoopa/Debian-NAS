@@ -1527,6 +1527,10 @@ func FixPermissionsPath(targetPath string) error {
 		return err
 	}
 
+	// Capture any PostgreSQL data directories (PG_VERSION) before recursive chown/chmod
+	// so their mandatory 0700 permissions and UID:GID ownership are preserved.
+	pgDirs := DetectPostgresDataDirs(cleanPath)
+
 	// 1. Detect if targetPath or any parent has an existing non-root owner
 	primaryOwner := ""
 	for p := cleanPath; p != "" && p != "/" && p != "/mnt"; p = filepath.Dir(p) {
@@ -1578,12 +1582,97 @@ func FixPermissionsPath(targetPath string) error {
 	_ = exec.Command("chmod", "-R", "a+rwX", cleanPath).Run()
 	_ = exec.Command("find", cleanPath, "-type", "d", "-exec", "chmod", "2777", "{}", "+").Run()
 
+	// 5.5 Restore mandatory 0700 permissions and ownership on any PostgreSQL data directories
+	RestorePostgresDataDirs(pgDirs)
+
 	// 6. Touch directory and notify both Samba and NFS kernel server so clients immediately invalidate directory caches
 	_ = exec.Command("touch", cleanPath).Run()
 	_ = exec.Command("exportfs", "-ra").Run()
 	_ = exec.Command("smbcontrol", "all", "reload-config").Run()
 
 	return nil
+}
+
+// PostgresDirState records a PostgreSQL data directory (identified by PG_VERSION)
+// so that recursive share/restore permission fixes do not corrupt its mandatory 0700 permissions.
+type PostgresDirState struct {
+	Path      string
+	OwnerSpec string
+}
+
+// DetectPostgresDataDirs scans rootPath up to 3 levels deep for PostgreSQL cluster directories
+// (directories containing a PG_VERSION file) and captures their pre-existing UID:GID owner.
+func DetectPostgresDataDirs(rootPath string) []PostgresDirState {
+	cleanRoot := filepath.Clean(rootPath)
+	info, err := os.Stat(cleanRoot)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+
+	var results []PostgresDirState
+	var scan func(dir string, depth int)
+	scan = func(dir string, depth int) {
+		if depth > 3 {
+			return
+		}
+		pgVerPath := filepath.Join(dir, "PG_VERSION")
+		if st, err := os.Stat(pgVerPath); err == nil && !st.IsDir() {
+			ownerSpec := "70:70"
+			if runtime.GOOS == "linux" {
+				if out, err := exec.Command("stat", "-c", "%u:%g", dir).Output(); err == nil {
+					spec := strings.TrimSpace(string(out))
+					if spec != "" && !strings.HasPrefix(spec, "0:") {
+						ownerSpec = spec
+					}
+				}
+			}
+			results = append(results, PostgresDirState{
+				Path:      dir,
+				OwnerSpec: ownerSpec,
+			})
+			return
+		}
+		if depth == 3 {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if name == ".zfs" || name == ".git" {
+				continue
+			}
+			scan(filepath.Join(dir, name), depth+1)
+		}
+	}
+
+	scan(cleanRoot, 0)
+	return results
+}
+
+// RestorePostgresDataDirs re-applies strict 0700 (u=rwX,go=) permissions and original ownership
+// to any PostgreSQL data directories discovered under a restored or shared path.
+func RestorePostgresDataDirs(dirs []PostgresDirState) {
+	for _, pg := range dirs {
+		if pg.Path == "" {
+			continue
+		}
+		_ = os.Chmod(pg.Path, 0700)
+		if runtime.GOOS == "linux" {
+			owner := pg.OwnerSpec
+			if owner == "" {
+				owner = "70:70"
+			}
+			_ = exec.Command("chown", "-R", owner, pg.Path).Run()
+			_ = exec.Command("chmod", "-R", "u=rwX,go=", pg.Path).Run()
+			_ = exec.Command("chmod", "0700", pg.Path).Run()
+		}
+	}
 }
 
 func findShareUserForPath(targetPath string) string {

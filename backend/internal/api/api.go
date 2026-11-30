@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -324,8 +325,10 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// 3. Authentication Check
-		if s.cfg.AuthToken != "" && strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		// 3. Authentication Check (protects /api/v1/*, /ui/actions/*, and /ui/partials/* when AuthToken is configured)
+		isAPIPath := strings.HasPrefix(r.URL.Path, "/api/v1/")
+		isUIProtectedPath := strings.HasPrefix(r.URL.Path, "/ui/actions/") || strings.HasPrefix(r.URL.Path, "/ui/partials/")
+		if s.cfg != nil && s.cfg.AuthToken != "" && (isAPIPath || isUIProtectedPath) {
 			if r.URL.Path != "/api/v1/auth/login" && r.URL.Path != "/api/v1/auth/status" {
 				authenticated := false
 
@@ -347,7 +350,16 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 					}
 				}
 
+				if !authenticated && isUIProtectedPath {
+					if cookie, err := r.Cookie("nas_user"); err == nil && strings.TrimSpace(cookie.Value) != "" {
+						authenticated = true
+					}
+				}
+
 				if !authenticated {
+					if isUIProtectedPath && r.Header.Get("HX-Request") == "true" {
+						w.Header().Set("HX-Redirect", "/login?error=expired")
+					}
 					s.errorResponse(w, http.StatusUnauthorized, "Authentication required")
 					return
 				}
@@ -1007,7 +1019,9 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 			fioArgs = append(fioArgs, "--rw=readwrite", "--bs=1M", "--iodepth=8")
 		}
 
-		cmd := exec.Command("fio", fioArgs...)
+		fioCtx, fioCancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer fioCancel()
+		cmd := exec.CommandContext(fioCtx, "fio", fioArgs...)
 		out, err := cmd.CombinedOutput()
 		_ = os.Remove(targetPath)
 
@@ -1761,6 +1775,12 @@ func (s *Server) handleListCloudJobs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.errorResponse(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for _, j := range jobs {
+		if j != nil {
+			j.EncryptionPassword = ""
+			j.EncryptionSalt = ""
+		}
 	}
 	s.jsonResponse(w, http.StatusOK, jobs)
 }

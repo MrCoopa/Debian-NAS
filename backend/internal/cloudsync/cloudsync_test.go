@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +361,33 @@ func TestCloudSync_ExecuteRcloneCmd_LargeStderrAndWatchdog(t *testing.T) {
 		t.Fatalf("expected watchdog to report stalled transfer, got %q", stalledReason2)
 	}
 }
+
+func TestCloudSync_DetectPostgresDataDirs(t *testing.T) {
+	root := t.TempDir()
+	pgDir := filepath.Join(root, "mail-archiver", "postgres")
+	otherDir := filepath.Join(root, "mail-archiver", "attachments")
+	if err := os.MkdirAll(filepath.Join(pgDir, "base"), 0700); err != nil {
+		t.Fatalf("MkdirAll pgDir failed: %v", err)
+	}
+	if err := os.MkdirAll(otherDir, 0755); err != nil {
+		t.Fatalf("MkdirAll otherDir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pgDir, "PG_VERSION"), []byte("16\n"), 0600); err != nil {
+		t.Fatalf("WriteFile PG_VERSION failed: %v", err)
+	}
+
+	detected := DetectPostgresDataDirs(root)
+	if len(detected) != 1 {
+		t.Fatalf("expected 1 detected PostgreSQL directory, got %d (%+v)", len(detected), detected)
+	}
+	if filepath.Clean(detected[0].Path) != filepath.Clean(pgDir) {
+		t.Fatalf("expected detected path %q, got %q", pgDir, detected[0].Path)
+	}
+	if detected[0].OwnerSpec == "" {
+		t.Fatalf("expected non-empty OwnerSpec for detected PostgreSQL directory")
+	}
+}
+
 
 
 

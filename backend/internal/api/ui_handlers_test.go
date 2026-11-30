@@ -1543,6 +1543,102 @@ func TestUI_SetUserPasswordAndFixPermissions(t *testing.T) {
 	}
 }
 
+func TestUI_Security_PasswordVerificationAndActionProtection(t *testing.T) {
+	srv := createTestServer(t)
+	srv.cfg.AuthToken = "super-secret-nas-token"
+	handler := srv.Routes()
+
+	// 1. Unauthenticated access to /ui/actions/* and /ui/partials/* must be rejected when AuthToken is set
+	unauthAction := httptest.NewRequest("DELETE", "/ui/actions/zfs/destroy?pool=DATA", nil)
+	unauthActionRR := httptest.NewRecorder()
+	handler.ServeHTTP(unauthActionRR, unauthAction)
+	if unauthActionRR.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for unauthenticated /ui/actions/zfs/destroy, got %d", unauthActionRR.Code)
+	}
+
+	unauthPartial := httptest.NewRequest("GET", "/ui/partials/cloudsync-tasks", nil)
+	unauthPartialRR := httptest.NewRecorder()
+	handler.ServeHTTP(unauthPartialRR, unauthPartial)
+	if unauthPartialRR.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for unauthenticated /ui/partials/cloudsync-tasks, got %d", unauthPartialRR.Code)
+	}
+
+	// 2. Login with empty password or wrong password must fail
+	emptyLogin := url.Values{"username": {"root"}, "password": {""}}
+	emptyReq := httptest.NewRequest("POST", "/login", strings.NewReader(emptyLogin.Encode()))
+	emptyReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	emptyRR := httptest.NewRecorder()
+	handler.ServeHTTP(emptyRR, emptyReq)
+	if len(emptyRR.Result().Cookies()) != 0 {
+		t.Fatalf("expected no session cookies on empty password login")
+	}
+
+	wrongLogin := url.Values{"username": {"root"}, "password": {"wrong-password"}}
+	wrongReq := httptest.NewRequest("POST", "/login", strings.NewReader(wrongLogin.Encode()))
+	wrongReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	wrongRR := httptest.NewRecorder()
+	handler.ServeHTTP(wrongRR, wrongReq)
+	if len(wrongRR.Result().Cookies()) != 0 {
+		t.Fatalf("expected no session cookies on wrong password login")
+	}
+
+	// 3. Set user password for admin and log in with the correct password
+	if err := srv.shares.SetUserPassword("admin", "MyStrongPass123!"); err != nil {
+		t.Fatalf("SetUserPassword failed: %v", err)
+	}
+	goodLogin := url.Values{"username": {"admin"}, "password": {"MyStrongPass123!"}}
+	goodReq := httptest.NewRequest("POST", "/login", strings.NewReader(goodLogin.Encode()))
+	goodReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	goodRR := httptest.NewRecorder()
+	handler.ServeHTTP(goodRR, goodReq)
+	cookies := goodRR.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("expected session cookies on valid password login")
+	}
+
+	// 4. Create an encrypted CloudSync job and verify neither HTML partial nor JSON API leaks plaintext password/salt
+	saveForm := url.Values{
+		"description":         {"Encrypted Hetzner Backup"},
+		"source_path":         {"/mnt/DATA"},
+		"remote_target":       {"hetzner_sftp:/backup"},
+		"direction":           {"PUSH"},
+		"schedule":            {"0 2 * * *"},
+		"enabled":             {"true"},
+		"encryption_enabled":  {"true"},
+		"encryption_password": {"UltraSecretEncryptionKey999"},
+		"encryption_salt":     {"UltraSecretSalt888"},
+		"filename_encryption": {"standard"},
+	}
+	saveReq := httptest.NewRequest("POST", "/ui/actions/cloudsync/save", strings.NewReader(saveForm.Encode()))
+	saveReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		saveReq.AddCookie(c)
+	}
+	saveRR := httptest.NewRecorder()
+	handler.ServeHTTP(saveRR, saveReq)
+	if saveRR.Code != http.StatusOK {
+		t.Fatalf("authenticated /ui/actions/cloudsync/save failed: %d", saveRR.Code)
+	}
+	htmlBody := saveRR.Body.String()
+	if strings.Contains(htmlBody, "UltraSecretEncryptionKey999") || strings.Contains(htmlBody, "UltraSecretSalt888") {
+		t.Fatalf("CRITICAL: cloudsync_tasks HTML leaked plaintext encryption password or salt!")
+	}
+
+	apiReq := httptest.NewRequest("GET", "/api/v1/cloudsync/jobs", nil)
+	for _, c := range cookies {
+		apiReq.AddCookie(c)
+	}
+	apiRR := httptest.NewRecorder()
+	handler.ServeHTTP(apiRR, apiReq)
+	if apiRR.Code != http.StatusOK {
+		t.Fatalf("authenticated /api/v1/cloudsync/jobs failed: %d", apiRR.Code)
+	}
+	if strings.Contains(apiRR.Body.String(), "UltraSecretEncryptionKey999") || strings.Contains(apiRR.Body.String(), "UltraSecretSalt888") {
+		t.Fatalf("CRITICAL: /api/v1/cloudsync/jobs JSON leaked plaintext encryption password or salt!")
+	}
+}
+
+
 
 
 

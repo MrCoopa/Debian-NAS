@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -108,6 +109,47 @@ func namingSchemaPrefix(schema string) string {
 		return s[:idx]
 	}
 	return s
+}
+
+// matchesNamingSchema verifies that shortName (the portion after '@') matches the task's
+// strftime naming schema (including when the schema starts with '%' such as '%Y-%m-%d_daily'),
+// preventing pruning from ever deleting unrelated manual snapshots.
+func matchesNamingSchema(schema, shortName string) bool {
+	s := strings.TrimSpace(schema)
+	if s == "" {
+		s = "auto-%Y-%m-%d_%H-%M"
+	}
+	shortName = strings.TrimSpace(shortName)
+	if shortName == "" {
+		return false
+	}
+
+	var pat strings.Builder
+	pat.WriteString("^")
+	for i := 0; i < len(s); {
+		if s[i] == '%' && i+1 < len(s) {
+			switch s[i+1] {
+			case 'Y':
+				pat.WriteString(`\d{4}`)
+			case 'y', 'm', 'd', 'H', 'M', 'S':
+				pat.WriteString(`\d{2}`)
+			default:
+				pat.WriteString(regexp.QuoteMeta(s[i : i+2]))
+			}
+			i += 2
+			continue
+		}
+		pat.WriteString(regexp.QuoteMeta(s[i : i+1]))
+		i++
+	}
+	pat.WriteString(`(-\d+)*$`)
+
+	re, err := regexp.Compile(pat.String())
+	if err != nil {
+		prefix := namingSchemaPrefix(s)
+		return prefix != "" && strings.HasPrefix(shortName, prefix)
+	}
+	return re.MatchString(shortName)
 }
 
 func validateCronSchedule(schedule string) error {
@@ -526,7 +568,6 @@ func (m *Manager) pruneExpiredSnapshots(task *SnapshotTask, now time.Time) int {
 	if err != nil {
 		return 0
 	}
-	prefix := namingSchemaPrefix(task.NamingSchema)
 	maxAge := task.retentionDuration()
 	pruned := 0
 
@@ -542,7 +583,7 @@ func (m *Manager) pruneExpiredSnapshots(task *SnapshotTask, now time.Time) int {
 			continue
 		}
 		shortName := snap.Name[atIdx+1:]
-		if prefix != "" && !strings.HasPrefix(shortName, prefix) {
+		if !matchesNamingSchema(task.NamingSchema, shortName) {
 			continue
 		}
 		if err := m.DestroySnapshot(snap.Name); err == nil {
