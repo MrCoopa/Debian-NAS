@@ -599,7 +599,7 @@ func normalizeMainSmbConf(content string) string {
 	}
 
 	globalOpts := []string{
-		"   map to guest = Never",
+		"   map to guest = Bad User",
 		"   usershare allow guests = yes",
 	}
 

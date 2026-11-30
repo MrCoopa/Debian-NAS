@@ -93,6 +93,9 @@ func TestNormalizeMainSmbConf_KeepsGlobalIntact(t *testing.T) {
 	if strings.Count(normalized, "include = /etc/samba/nas-shares.conf") != 1 {
 		t.Fatalf("expected exactly 1 include line, got:\n%s", normalized)
 	}
+	if !strings.Contains(normalized, "map to guest = Bad User") {
+		t.Fatalf("expected 'map to guest = Bad User' in [global] so Windows Explorer can browse \\\\debian-nas root shares via IPC$, got:\n%s", normalized)
+	}
 	// Idempotency check
 	secondPass := normalizeMainSmbConf(normalized)
 	if secondPass != normalized {
