@@ -23,17 +23,71 @@ func NormalizeLegacySchedule(schedule string) string {
 	}
 }
 
-// Validate checks that schedule is a well-formed 5-field cron expression.
+// Validate checks that schedule is a well-formed 5-field cron expression with valid numeric ranges and steps.
 func Validate(schedule string) error {
 	fields := strings.Fields(strings.TrimSpace(schedule))
 	if len(fields) != 5 {
 		return fmt.Errorf("invalid schedule '%s': expected 5 cron fields (min hour dom mon dow)", schedule)
 	}
-	for _, f := range fields {
+	bounds := [5][2]int{
+		{0, 59}, // minute
+		{0, 23}, // hour
+		{1, 31}, // day of month
+		{1, 12}, // month
+		{0, 7},  // day of week (0 and 7 are Sunday)
+	}
+	for idx, f := range fields {
 		for _, r := range f {
 			if !(r >= '0' && r <= '9') && r != '*' && r != ',' && r != '-' && r != '/' {
 				return fmt.Errorf("invalid character '%c' in cron schedule '%s'", r, schedule)
 			}
+		}
+		if err := validateCronField(f, bounds[idx][0], bounds[idx][1]); err != nil {
+			return fmt.Errorf("invalid cron field '%s' in schedule '%s': %w", f, schedule, err)
+		}
+	}
+	return nil
+}
+
+func validateCronField(expr string, minVal, maxVal int) error {
+	if expr == "" {
+		return fmt.Errorf("empty field")
+	}
+	for _, part := range strings.Split(expr, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return fmt.Errorf("empty list segment")
+		}
+		base := part
+		if strings.Contains(part, "/") {
+			slashParts := strings.Split(part, "/")
+			if len(slashParts) != 2 || slashParts[0] == "" || slashParts[1] == "" {
+				return fmt.Errorf("malformed step expression '%s'", part)
+			}
+			step, err := strconv.Atoi(slashParts[1])
+			if err != nil || step <= 0 || step > maxVal {
+				return fmt.Errorf("step '%s' must be between 1 and %d", slashParts[1], maxVal)
+			}
+			base = slashParts[0]
+		}
+		if base == "*" {
+			continue
+		}
+		if strings.Contains(base, "-") {
+			rangeParts := strings.Split(base, "-")
+			if len(rangeParts) != 2 || rangeParts[0] == "" || rangeParts[1] == "" {
+				return fmt.Errorf("malformed range '%s'", base)
+			}
+			lo, err1 := strconv.Atoi(rangeParts[0])
+			hi, err2 := strconv.Atoi(rangeParts[1])
+			if err1 != nil || err2 != nil || lo < minVal || hi > maxVal || lo > hi {
+				return fmt.Errorf("range '%s' out of bounds [%d..%d]", base, minVal, maxVal)
+			}
+			continue
+		}
+		num, err := strconv.Atoi(base)
+		if err != nil || num < minVal || num > maxVal {
+			return fmt.Errorf("value '%s' out of bounds [%d..%d]", base, minVal, maxVal)
 		}
 	}
 	return nil
@@ -49,25 +103,41 @@ func MatchesField(expr string, val int) bool {
 		if part == "*" {
 			return true
 		}
-		if strings.HasPrefix(part, "*/") {
-			step, err := strconv.Atoi(strings.TrimPrefix(part, "*/"))
-			if err == nil && step > 0 && val%step == 0 {
+		step := 1
+		base := part
+		if strings.Contains(part, "/") {
+			slashParts := strings.SplitN(part, "/", 2)
+			s, err := strconv.Atoi(slashParts[1])
+			if err != nil || s <= 0 {
+				continue
+			}
+			step = s
+			base = slashParts[0]
+		}
+		if base == "*" {
+			if val%step == 0 {
 				return true
 			}
 			continue
 		}
-		if strings.Contains(part, "-") {
-			bounds := strings.SplitN(part, "-", 2)
+		if strings.Contains(base, "-") {
+			bounds := strings.SplitN(base, "-", 2)
 			lo, err1 := strconv.Atoi(bounds[0])
 			hi, err2 := strconv.Atoi(bounds[1])
-			if err1 == nil && err2 == nil && val >= lo && val <= hi {
+			if err1 == nil && err2 == nil && val >= lo && val <= hi && (val-lo)%step == 0 {
 				return true
 			}
 			continue
 		}
-		num, err := strconv.Atoi(part)
-		if err == nil && num == val {
-			return true
+		num, err := strconv.Atoi(base)
+		if err == nil {
+			if strings.Contains(part, "/") {
+				if val >= num && (val-num)%step == 0 {
+					return true
+				}
+			} else if num == val {
+				return true
+			}
 		}
 	}
 	return false
@@ -90,14 +160,14 @@ func Matches(schedule string, tm time.Time) bool {
 
 // NextRun returns the next time after from that satisfies schedule, scanning up to 32 days.
 func NextRun(schedule string, from time.Time) time.Time {
-	fields := strings.Fields(NormalizeLegacySchedule(schedule))
-	if len(fields) != 5 {
+	norm := NormalizeLegacySchedule(schedule)
+	if err := Validate(norm); err != nil {
 		return time.Time{}
 	}
 	candidate := from.Truncate(time.Minute).Add(time.Minute)
 	// 32 days * 24h * 60m = 46080 minutes covers daily, weekly, and monthly schedules.
 	for i := 0; i < 46080; i++ {
-		if Matches(schedule, candidate) {
+		if Matches(norm, candidate) {
 			return candidate
 		}
 		candidate = candidate.Add(time.Minute)

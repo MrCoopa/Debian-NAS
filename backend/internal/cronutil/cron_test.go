@@ -48,5 +48,23 @@ func TestCronUtil_NormalizeValidateMatchAndNextRun(t *testing.T) {
 	if f := FormatFrequency("0 * * * *", "fallback"); f != "Every hour (at :00)" {
 		t.Fatalf("FormatFrequency hourly = %q", f)
 	}
+
+	// Reject out-of-range fields and zero steps
+	for _, bad := range []string{
+		"99 2 * * *",
+		"0 25 * * *",
+		"0 2 32 * *",
+		"0 2 * 13 *",
+		"0 2 * * 8",
+		"*/0 * * * *",
+		"10-5 * * * *",
+	} {
+		if err := Validate(bad); err == nil {
+			t.Fatalf("expected invalid cron schedule %q to fail Validate", bad)
+		}
+		if nr := NextRun(bad, nov2); !nr.IsZero() {
+			t.Fatalf("expected NextRun(%q) to return zero time immediately, got %v", bad, nr)
+		}
+	}
 }
 

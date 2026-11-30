@@ -1159,26 +1159,6 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 		}
 	}
 
-	if job.SourcePath != "" {
-		rel := strings.TrimPrefix(job.SourcePath, "/mnt/")
-		rel = strings.TrimPrefix(rel, "/")
-		if rel != "" {
-			cleanRemote := strings.Trim(job.RemotePath, "/")
-			if cleanRemote == "" || cleanRemote == "backup" || cleanRemote == "Backup" || strings.HasPrefix(rel, cleanRemote+"/") {
-				job.RemotePath = "/backup/" + rel
-			} else if !strings.HasSuffix(cleanRemote, rel) && !strings.HasSuffix(cleanRemote, filepath.Base(rel)) {
-				basePrefix := "backup"
-				if parts := strings.Split(cleanRemote, "/"); len(parts) > 0 && parts[0] != "" {
-					basePrefix = parts[0]
-				}
-				job.RemotePath = "/" + basePrefix + "/" + rel
-			}
-		}
-	}
-	if job.RemotePath != "" && !strings.HasPrefix(job.RemotePath, "/") {
-		job.RemotePath = "/" + job.RemotePath
-	}
-
 	if job.RemoteCredential == "" && strings.Contains(job.RemoteTarget, ":") {
 		parts := strings.SplitN(job.RemoteTarget, ":", 2)
 		job.RemoteCredential = parts[0]
@@ -1186,6 +1166,21 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 			job.RemotePath = parts[1]
 		}
 	}
+
+	if job.SourcePath != "" {
+		rel := strings.TrimPrefix(job.SourcePath, "/mnt/")
+		rel = strings.TrimPrefix(rel, "/")
+		if rel != "" {
+			cleanRemote := strings.Trim(job.RemotePath, "/")
+			if cleanRemote == "" || cleanRemote == "backup" || cleanRemote == "Backup" {
+				job.RemotePath = "/backup/" + rel
+			}
+		}
+	}
+	if job.RemotePath != "" && !strings.HasPrefix(job.RemotePath, "/") {
+		job.RemotePath = "/" + job.RemotePath
+	}
+
 	if job.RemoteTarget == "" && job.RemoteCredential != "" {
 		sub := strings.TrimPrefix(job.RemotePath, "/")
 		job.RemoteTarget = fmt.Sprintf("%s:%s", job.RemoteCredential, sub)
@@ -1565,15 +1560,12 @@ func FixPermissionsPath(targetPath string) error {
 		_ = exec.Command("chgrp", "-R", "nasusers", cleanPath).Run()
 	}
 
-	// 4.5 Lift restrictive ZFS ACLs on the underlying pool if applicable
+	// 4.5 Lift restrictive ZFS ACLs on the underlying dataset (not the entire pool) if applicable
 	if strings.HasPrefix(filepath.ToSlash(cleanPath), "/mnt/") {
-		rel := strings.TrimPrefix(filepath.ToSlash(cleanPath), "/mnt/")
-		parts := strings.Split(rel, "/")
-		if len(parts) > 0 && parts[0] != "" {
-			poolName := parts[0]
-			_ = exec.Command("zfs", "set", "acltype=posix", poolName).Run()
-			_ = exec.Command("zfs", "set", "aclmode=discard", poolName).Run()
-			_ = exec.Command("zfs", "set", "aclinherit=passthrough", poolName).Run()
+		if dsName := resolveZfsDatasetForPath(cleanPath); dsName != "" {
+			_ = exec.Command("zfs", "set", "acltype=posix", dsName).Run()
+			_ = exec.Command("zfs", "set", "aclmode=discard", dsName).Run()
+			_ = exec.Command("zfs", "set", "aclinherit=passthrough", dsName).Run()
 		}
 	}
 
@@ -1673,6 +1665,29 @@ func RestorePostgresDataDirs(dirs []PostgresDirState) {
 			_ = exec.Command("chmod", "0700", pg.Path).Run()
 		}
 	}
+}
+
+// resolveZfsDatasetForPath walks from the most specific relative path under /mnt/<pool>/...
+// up to the pool name and returns the deepest existing ZFS dataset so ACL changes apply only to that dataset.
+func resolveZfsDatasetForPath(targetPath string) string {
+	slashPath := strings.TrimRight(filepath.ToSlash(filepath.Clean(targetPath)), "/")
+	if !strings.HasPrefix(slashPath, "/mnt/") {
+		return ""
+	}
+	rel := strings.Trim(strings.TrimPrefix(slashPath, "/mnt/"), "/")
+	if rel == "" {
+		return ""
+	}
+	parts := strings.Split(rel, "/")
+	for i := len(parts); i >= 1; i-- {
+		candidate := strings.Join(parts[:i], "/")
+		if runtime.GOOS == "linux" {
+			if err := exec.Command("zfs", "list", "-H", "-o", "name", candidate).Run(); err == nil {
+				return candidate
+			}
+		}
+	}
+	return parts[0]
 }
 
 func findShareUserForPath(targetPath string) string {

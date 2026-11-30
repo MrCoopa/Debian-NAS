@@ -630,6 +630,10 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 			})
 		case "ERROR", "FAILED":
 			hasCritical = true
+			ts := st.LastRunText
+			if ts == "" {
+				ts = st.GetLastRun()
+			}
 			completed = append(completed, JobItem{
 				ID:        "snaptask-" + st.ID,
 				Type:      "Snapshot Task",
@@ -637,7 +641,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 				Target:    st.Dataset,
 				State:     "FAILED",
 				Detail:    st.LastMessage,
-				Timestamp: st.LastRunText,
+				Timestamp: ts,
 				TargetTab: "protection",
 			})
 			alerts = append(alerts, NotificationItem{
@@ -646,7 +650,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 				Severity:  "error",
 				Title:     "Snapshot Task Error: " + st.Dataset,
 				Message:   st.LastMessage,
-				Timestamp: st.LastRunText,
+				Timestamp: ts,
 				TargetTab: "protection",
 			})
 		default:
@@ -655,6 +659,10 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 				if msg == "" {
 					msg = "Schedule: " + st.Schedule
 				}
+				ts := st.LastRunText
+				if ts == "" {
+					ts = st.GetLastRun()
+				}
 				completed = append(completed, JobItem{
 					ID:        "snaptask-" + st.ID,
 					Type:      "Snapshot Task",
@@ -662,7 +670,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 					Target:    st.Dataset,
 					State:     "COMPLETED",
 					Detail:    msg,
-					Timestamp: st.LastRunText,
+					Timestamp: ts,
 					TargetTab: "protection",
 				})
 			}
@@ -1206,8 +1214,30 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		origName := strings.TrimSpace(r.FormValue("orig_name"))
+		lookupName := name
+		if origName != "" {
+			lookupName = origName
+		}
+		var existingShare *shares.SmbShare
+		if existingList, err := s.shares.ListSmb(); err == nil {
+			for _, ex := range existingList {
+				if ex != nil && strings.EqualFold(ex.Name, lookupName) {
+					existingShare = ex
+					break
+				}
+			}
+		}
+
 		if origName != "" && origName != name {
 			_ = s.shares.DeleteSmb(origName)
+		}
+
+		if _, hasCommentField := r.Form["comment"]; !hasCommentField && comment == "" && existingShare != nil {
+			comment = existingShare.Comment
+		}
+		timeMachine := r.FormValue("time_machine") == "true" || r.FormValue("time_machine") == "on" || r.FormValue("time_machine") == "1"
+		if _, hasTmField := r.Form["time_machine"]; !hasTmField && existingShare != nil {
+			timeMachine = existingShare.TimeMachine
 		}
 
 		users := r.Form["valid_users"]
@@ -1218,13 +1248,14 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		guestOk := (access == "guest")
 
 		smb := &shares.SmbShare{
-			Name:       name,
-			Path:       path,
-			Comment:    comment,
-			ValidUsers: users,
-			ReadOnly:   readOnly,
-			GuestOk:    guestOk,
-			Enabled:    true,
+			Name:        name,
+			Path:        path,
+			Comment:     comment,
+			ValidUsers:  users,
+			ReadOnly:    readOnly,
+			GuestOk:     guestOk,
+			TimeMachine: timeMachine,
+			Enabled:     true,
 		}
 		if err := s.shares.SaveSmb(smb); err != nil {
 			s.setHXTrigger(w, "Error saving SMB share: "+err.Error(), "error")

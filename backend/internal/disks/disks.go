@@ -520,13 +520,23 @@ func (m *Manager) linuxBlockDeviceSetChangedLocked() bool {
 	return managedCount != cachedCount
 }
 
+func cloneDiskInfo(d *DiskInfo) *DiskInfo {
+	if d == nil {
+		return nil
+	}
+	cp := *d
+	syncDiskFields(&cp)
+	return &cp
+}
+
 // ListDisks enumerates all block devices without waking up sleeping HDDs.
+// Always returns deep-copied DiskInfo structs so concurrent readers never race with pollDiskStatesOnce.
 func (m *Manager) ListDisks() ([]*DiskInfo, error) {
 	m.mu.RLock()
 	if len(m.cachedDisks) > 0 && (m.mockMode || !m.linuxBlockDeviceSetChangedLocked()) {
-		var list []*DiskInfo
+		list := make([]*DiskInfo, 0, len(m.cachedDisks))
 		for _, d := range m.cachedDisks {
-			list = append(list, d)
+			list = append(list, cloneDiskInfo(d))
 		}
 		m.mu.RUnlock()
 		sort.Slice(list, func(i, j int) bool {
@@ -540,10 +550,10 @@ func (m *Manager) ListDisks() ([]*DiskInfo, error) {
 	defer m.mu.Unlock()
 
 	if len(m.cachedDisks) > 0 && (m.mockMode || !m.linuxBlockDeviceSetChangedLocked()) {
-		var list []*DiskInfo
+		list := make([]*DiskInfo, 0, len(m.cachedDisks))
 		for _, d := range m.cachedDisks {
 			syncDiskFields(d)
-			list = append(list, d)
+			list = append(list, cloneDiskInfo(d))
 		}
 		sort.Slice(list, func(i, j int) bool {
 			return list[i].Name < list[j].Name
@@ -552,10 +562,10 @@ func (m *Manager) ListDisks() ([]*DiskInfo, error) {
 	}
 
 	if m.mockMode {
-		var list []*DiskInfo
+		list := make([]*DiskInfo, 0, len(m.cachedDisks))
 		for _, d := range m.cachedDisks {
 			syncDiskFields(d)
-			list = append(list, d)
+			list = append(list, cloneDiskInfo(d))
 		}
 		sort.Slice(list, func(i, j int) bool {
 			return list[i].Name < list[j].Name
@@ -578,10 +588,10 @@ func (m *Manager) RescanDisks() ([]*DiskInfo, error) {
 	defer m.mu.Unlock()
 
 	if m.mockMode {
-		var list []*DiskInfo
+		list := make([]*DiskInfo, 0, len(m.cachedDisks))
 		for _, d := range m.cachedDisks {
 			syncDiskFields(d)
-			list = append(list, d)
+			list = append(list, cloneDiskInfo(d))
 		}
 		sort.Slice(list, func(i, j int) bool {
 			return list[i].Name < list[j].Name
@@ -809,8 +819,8 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		}
 		syncDiskFields(disk)
 
-		disks = append(disks, disk)
 		m.cachedDisks[name] = disk
+		disks = append(disks, cloneDiskInfo(disk))
 	}
 
 	for name := range m.cachedDisks {

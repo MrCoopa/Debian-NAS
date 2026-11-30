@@ -198,5 +198,34 @@ func TestFixNfsPermissions(t *testing.T) {
 			t.Errorf("expected command %q in FixNfsPermissions, got:\n%s", want, joined)
 		}
 	}
+	if strings.Contains(joined, "zfs inherit -r aclmode DATA") {
+		t.Errorf("FixNfsPermissions must not reset ACLs recursively across the entire pool DATA, got:\n%s", joined)
+	}
 }
+
+func TestDeleteUser_RemovesFromSharesAndMultiClientNfsParser(t *testing.T) {
+	m := NewManager(true, "", "")
+	if err := m.DeleteUser("milena"); err != nil {
+		t.Fatalf("DeleteUser(milena) failed: %v", err)
+	}
+	shares, _ := m.ListSmb()
+	for _, s := range shares {
+		for _, u := range s.ValidUsers {
+			if strings.EqualFold(u, "milena") {
+				t.Fatalf("expected deleted user 'milena' to be removed from share %s ValidUsers, got %v", s.Name, s.ValidUsers)
+			}
+		}
+	}
+
+	// Test multi-client NFS export line parser
+	exp := parseNfsExportLine("/mnt/DATA/Backup 192.168.1.0/24(rw,sync,no_subtree_check) 192.168.2.0/24(rw,sync,no_subtree_check)")
+	if exp == nil || exp.AllowedClients != "192.168.1.0/24 192.168.2.0/24" {
+		t.Fatalf("expected both NFS clients to be preserved, got %+v", exp)
+	}
+	expMixed := parseNfsExportLine("/mnt/DATA/Mixed 192.168.1.0/24(rw,sync) 10.0.0.0/8(ro,sync)")
+	if expMixed == nil || expMixed.AllowedClients != "192.168.1.0/24(rw,sync) 10.0.0.0/8(ro,sync)" {
+		t.Fatalf("expected mixed-option NFS clients to be preserved verbatim, got %+v", expMixed)
+	}
+}
+
 

@@ -67,10 +67,12 @@
               <button type="button" class="btn btn-secondary btn-sm"
                 data-name="{{$s.Name}}"
                 data-path="{{$s.Path}}"
+                data-comment="{{$s.Comment}}"
+                data-timemachine="{{$s.TimeMachine}}"
                 data-readonly="{{$s.ReadOnly}}"
                 data-guest="{{$s.GuestOk}}"
                 data-users="{{join $s.ValidUsers ","}}"
-                @click="openEditSmbShare($el.dataset.name, $el.dataset.path, $el.dataset.readonly === 'true', $el.dataset.guest === 'true', $el.dataset.users)">Edit</button>
+                @click="openEditSmbShare($el.dataset.name, $el.dataset.path, $el.dataset.readonly === 'true', $el.dataset.guest === 'true', $el.dataset.users, $el.dataset.comment, $el.dataset.timemachine === 'true')">Edit</button>
               <button type="button" class="btn btn-secondary btn-sm"
                 hx-post="/ui/actions/shares/smb/fix-permissions?name={{urlquery $s.Name}}"
                 hx-target="#shares-container"

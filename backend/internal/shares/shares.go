@@ -65,6 +65,7 @@ type StorageUser struct {
 
 type Manager struct {
 	mu             sync.RWMutex
+	permMu         sync.Mutex
 	mockMode       bool
 	sambaConfDir   string
 	nfsConfFile    string
@@ -431,26 +432,55 @@ func (m *Manager) loadLinuxShares() {
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
-			parts := strings.Fields(line)
-			if len(parts) >= 2 {
-				path := parts[0]
-				clientOpt := parts[1]
-				// clientOpt is e.g. 192.168.2.0/24(rw,sync,no_subtree_check)
-				client := "*"
-				opts := "rw,sync,no_subtree_check"
-				if idx := strings.Index(clientOpt, "("); idx > 0 {
-					client = clientOpt[:idx]
-					opts = strings.TrimSuffix(clientOpt[idx+1:], ")")
-				}
-				m.nfsExports[path] = &NfsExport{
-					Path:           path,
-					AllowedClients: client,
-					Options:        opts,
-					ReadOnly:       strings.Contains(","+opts+",", ",ro,") || strings.HasPrefix(opts, "ro,") || opts == "ro",
-					Enabled:        true,
-				}
+			if exp := parseNfsExportLine(line); exp != nil {
+				m.nfsExports[exp.Path] = exp
 			}
 		}
+	}
+}
+
+func parseNfsExportLine(line string) *NfsExport {
+	parts := strings.Fields(strings.TrimSpace(line))
+	if len(parts) < 2 {
+		return nil
+	}
+	path := parts[0]
+	var clients []string
+	var rawTokens []string
+	firstOpts := ""
+	allSameOpts := true
+
+	for i, token := range parts[1:] {
+		rawTokens = append(rawTokens, token)
+		client := token
+		opts := "rw,sync,no_subtree_check"
+		if idx := strings.Index(token, "("); idx > 0 {
+			client = token[:idx]
+			opts = strings.TrimSuffix(token[idx+1:], ")")
+		}
+		if i == 0 {
+			firstOpts = opts
+		} else if opts != firstOpts {
+			allSameOpts = false
+		}
+		clients = append(clients, client)
+	}
+	if firstOpts == "" {
+		firstOpts = "rw,sync,no_subtree_check"
+	}
+	allowedClients := strings.Join(clients, " ")
+	if !allSameOpts {
+		allowedClients = strings.Join(rawTokens, " ")
+	}
+	if allowedClients == "" {
+		allowedClients = "*"
+	}
+	return &NfsExport{
+		Path:           path,
+		AllowedClients: allowedClients,
+		Options:        firstOpts,
+		ReadOnly:       strings.Contains(","+firstOpts+",", ",ro,") || strings.HasPrefix(firstOpts, "ro,") || firstOpts == "ro",
+		Enabled:        true,
 	}
 }
 
@@ -753,9 +783,12 @@ func (m *Manager) applySmbDirPermissions(s *SmbShare, recursive bool) error {
 	}
 
 	// Repair existing subfolders/files so imported pools or root-created subdirs become writable for @nasusers.
+	// Serialize recursive permission repairs via m.permMu so concurrent share edits never race on the same directory tree.
 	done := make(chan struct{})
 	go func(targetPath string) {
 		defer close(done)
+		m.permMu.Lock()
+		defer m.permMu.Unlock()
 		pgDirs := m.detectPostgresDirs(targetPath)
 		_, _ = m.execCmd(60*time.Second, "chgrp", "-R", "nasusers", targetPath)
 		_, _ = m.execCmd(60*time.Second, "chmod", "-R", "g+rwX", targetPath)
@@ -957,9 +990,24 @@ func (m *Manager) SaveNfs(e *NfsExport) error {
 	if e.AllowedClients == "" {
 		e.AllowedClients = "*"
 	}
-	if err := validate.NfsClient(e.AllowedClients); err != nil {
-		return fmt.Errorf("invalid NFS client: %w", err)
+	clientTokens := strings.Fields(strings.ReplaceAll(e.AllowedClients, ",", " "))
+	if len(clientTokens) == 0 {
+		clientTokens = []string{"*"}
 	}
+	for _, tok := range clientTokens {
+		hostPart := tok
+		if idx := strings.Index(tok, "("); idx > 0 && strings.HasSuffix(tok, ")") {
+			hostPart = tok[:idx]
+			optPart := strings.TrimSuffix(tok[idx+1:], ")")
+			if err := validate.NfsOptions(optPart); err != nil {
+				return fmt.Errorf("invalid NFS options in client '%s': %w", tok, err)
+			}
+		}
+		if err := validate.NfsClient(hostPart); err != nil {
+			return fmt.Errorf("invalid NFS client: %w", err)
+		}
+	}
+	e.AllowedClients = strings.Join(clientTokens, " ")
 
 	if e.Options != "" {
 		if err := validate.NfsOptions(e.Options); err != nil {
@@ -1006,16 +1054,7 @@ func (m *Manager) SaveNfs(e *NfsExport) error {
 	_ = os.Chmod("/mnt", 0755)
 
 	cleanPath := filepath.ToSlash(e.Path)
-	if strings.HasPrefix(cleanPath, "/mnt/") {
-		rel := strings.TrimPrefix(cleanPath, "/mnt/")
-		parts := strings.Split(rel, "/")
-		if len(parts) > 0 && parts[0] != "" {
-			poolName := parts[0]
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "acltype=posix", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclmode=discard", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclinherit=passthrough", poolName)
-		}
-	}
+	m.applyZfsPosixAclForPath(cleanPath)
 
 	if err := m.writeNfsExportsLocked(); err != nil {
 		return err
@@ -1069,7 +1108,19 @@ func (m *Manager) writeNfsExportsLocked() error {
 			if clients == "" {
 				clients = "*"
 			}
-			sb.WriteString(fmt.Sprintf("%s %s(%s)\n", exp.Path, clients, options))
+			tokens := strings.Fields(clients)
+			if len(tokens) == 0 {
+				tokens = []string{"*"}
+			}
+			var formattedSpecs []string
+			for _, tok := range tokens {
+				if strings.Contains(tok, "(") && strings.HasSuffix(tok, ")") {
+					formattedSpecs = append(formattedSpecs, tok)
+				} else {
+					formattedSpecs = append(formattedSpecs, fmt.Sprintf("%s(%s)", tok, options))
+				}
+			}
+			sb.WriteString(fmt.Sprintf("%s %s\n", exp.Path, strings.Join(formattedSpecs, " ")))
 		}
 	}
 
@@ -1251,6 +1302,7 @@ func (m *Manager) DeleteUser(username string) error {
 	if m.mockMode {
 		delete(m.users, username)
 		delete(m.userPasswords, username)
+		m.removeUserFromAllSharesLocked(username)
 		return nil
 	}
 
@@ -1266,6 +1318,7 @@ func (m *Manager) DeleteUser(username string) error {
 	delete(m.users, username)
 	delete(m.userPasswords, username)
 	m.saveUserPasswordsLocked()
+	m.removeUserFromAllSharesLocked(username)
 
 	_, _ = runCmdWithTimeout(5*time.Second, "smbpasswd", "-x", username)
 	out, err := runCmdWithTimeout(10*time.Second, "userdel", username)
@@ -1353,12 +1406,19 @@ func (m *Manager) FixSharePermissions(name string) error {
 		return nil
 	}
 
-	// 1. Ensure group nasusers exists and valid users are members (creating user if missing)
+	// 1. Ensure group nasusers exists and known valid users are members (never recreate deleted users)
 	_, _ = m.execCmd(5*time.Second, "groupadd", "-f", "nasusers")
+	var activeValidUsers []string
 	for _, u := range s.ValidUsers {
-		if u == "" {
+		uClean := strings.ToLower(strings.TrimSpace(u))
+		if uClean == "" {
 			continue
 		}
+		_, known := m.users[uClean]
+		if !known && uClean != "root" && uClean != "admin" {
+			continue
+		}
+		activeValidUsers = append(activeValidUsers, u)
 		ctxId, cancelId := context.WithTimeout(context.Background(), 3*time.Second)
 		err := exec.CommandContext(ctxId, "id", u).Run()
 		cancelId()
@@ -1372,6 +1432,7 @@ func (m *Manager) FixSharePermissions(name string) error {
 			_, _ = runCmdWithTimeout(5*time.Second, "usermod", "-aG", "nasusers", u)
 		}
 	}
+	s.ValidUsers = activeValidUsers
 
 	// 2. Ensure parent dirs under /mnt are traversable (chmod 0755)
 	for p := s.Path; strings.HasPrefix(filepath.ToSlash(p), "/mnt"); p = filepath.Dir(p) {
@@ -1381,21 +1442,9 @@ func (m *Manager) FixSharePermissions(name string) error {
 	}
 	_ = os.Chmod("/mnt", 0755)
 
-	// 2.5 Lift restrictive TrueNAS ZFS ACLs on the underlying pool if applicable
+	// 2.5 Lift restrictive ZFS ACLs only on the specific dataset backing s.Path (never pool-wide)
 	cleanPath := filepath.ToSlash(s.Path)
-	if strings.HasPrefix(cleanPath, "/mnt/") {
-		rel := strings.TrimPrefix(cleanPath, "/mnt/")
-		parts := strings.Split(rel, "/")
-		if len(parts) > 0 && parts[0] != "" {
-			poolName := parts[0]
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "acltype=posix", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclmode=discard", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclinherit=passthrough", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "inherit", "-r", "acltype", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "inherit", "-r", "aclmode", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "inherit", "-r", "aclinherit", poolName)
-		}
-	}
+	m.applyZfsPosixAclForPath(cleanPath)
 
 	// 3. Primary owner: single user if assigned, else non-root storage user or root
 	primaryUser := "root"
@@ -1425,6 +1474,7 @@ func (m *Manager) FixSharePermissions(name string) error {
 		}
 	}
 
+	m.permMu.Lock()
 	pgDirs := m.detectPostgresDirs(s.Path)
 	if primaryUser != "root" {
 		_, _ = m.execCmd(15*time.Second, "chown", "-R", primaryUser+":nasusers", s.Path)
@@ -1434,6 +1484,7 @@ func (m *Manager) FixSharePermissions(name string) error {
 	_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", s.Path)
 	_, _ = m.execCmd(15*time.Second, "find", s.Path, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
 	m.restorePostgresDirs(pgDirs)
+	m.permMu.Unlock()
 
 	// Touch path and reload Samba so clients see permissions immediately
 	_, _ = m.execCmd(5*time.Second, "touch", s.Path)
@@ -1482,20 +1533,8 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 	}
 	_ = os.Chmod("/mnt", 0755)
 
-	// 2.5 Lift restrictive TrueNAS ZFS ACLs on the underlying pool if applicable
-	if strings.HasPrefix(cleanPath, "/mnt/") {
-		rel := strings.TrimPrefix(cleanPath, "/mnt/")
-		parts := strings.Split(rel, "/")
-		if len(parts) > 0 && parts[0] != "" {
-			poolName := parts[0]
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "acltype=posix", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclmode=discard", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclinherit=passthrough", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "inherit", "-r", "acltype", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "inherit", "-r", "aclmode", poolName)
-			_, _ = m.execCmd(5*time.Second, "zfs", "inherit", "-r", "aclinherit", poolName)
-		}
-	}
+	// 2.5 Lift restrictive ZFS ACLs only on the specific dataset backing cleanPath (never pool-wide)
+	m.applyZfsPosixAclForPath(cleanPath)
 
 	// 3. Primary owner: find first storage user if available, else root
 	primaryUser := "root"
@@ -1514,6 +1553,7 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 		}
 	}
 
+	m.permMu.Lock()
 	pgDirs := m.detectPostgresDirs(cleanPath)
 	if primaryUser != "root" {
 		_, _ = m.execCmd(15*time.Second, "chown", "-R", primaryUser+":nasusers", cleanPath)
@@ -1525,6 +1565,7 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 	_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", cleanPath)
 	_, _ = m.execCmd(15*time.Second, "find", cleanPath, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
 	m.restorePostgresDirs(pgDirs)
+	m.permMu.Unlock()
 
 	// 5. Touch directory and notify NFS + Samba
 	_, _ = m.execCmd(5*time.Second, "touch", cleanPath)
@@ -1532,6 +1573,61 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 	_, _ = m.execCmd(5*time.Second, "smbcontrol", "all", "reload-config")
 
 	return nil
+}
+
+func (m *Manager) removeUserFromAllSharesLocked(username string) {
+	modifiedAny := false
+	for _, s := range m.smbShares {
+		if s == nil || len(s.ValidUsers) == 0 {
+			continue
+		}
+		var kept []string
+		removed := false
+		for _, u := range s.ValidUsers {
+			if strings.EqualFold(strings.TrimSpace(u), username) {
+				removed = true
+			} else {
+				kept = append(kept, u)
+			}
+		}
+		if removed {
+			s.ValidUsers = kept
+			modifiedAny = true
+			if !m.mockMode && m.sambaConfDir != "" {
+				confPath := filepath.Join(m.sambaConfDir, fmt.Sprintf("%s.conf", s.Name))
+				_ = os.WriteFile(confPath, []byte(m.generateSmbConfig(s)), 0644)
+			}
+		}
+	}
+	if modifiedAny && !m.mockMode {
+		_ = m.syncSambaMasterConfig()
+	}
+}
+
+func (m *Manager) applyZfsPosixAclForPath(sharePath string) {
+	slashPath := strings.TrimRight(filepath.ToSlash(filepath.Clean(sharePath)), "/")
+	if !strings.HasPrefix(slashPath, "/mnt/") {
+		return
+	}
+	rel := strings.Trim(strings.TrimPrefix(slashPath, "/mnt/"), "/")
+	if rel == "" {
+		return
+	}
+	parts := strings.Split(rel, "/")
+	targetDataset := ""
+	for i := len(parts); i >= 1; i-- {
+		candidate := strings.Join(parts[:i], "/")
+		if _, err := m.execCmd(3*time.Second, "zfs", "list", "-H", "-o", "name", candidate); err == nil {
+			targetDataset = candidate
+			break
+		}
+	}
+	if targetDataset == "" {
+		targetDataset = parts[0]
+	}
+	_, _ = m.execCmd(5*time.Second, "zfs", "set", "acltype=posix", targetDataset)
+	_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclmode=discard", targetDataset)
+	_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclinherit=passthrough", targetDataset)
 }
 
 type postgresDirOwner struct {

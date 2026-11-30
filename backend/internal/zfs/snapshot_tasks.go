@@ -503,24 +503,35 @@ func (m *Manager) snapshotNameExists(dataset, snapName string) bool {
 
 // RunSnapshotTask executes a Periodic Snapshot Task immediately, creating the snapshot and pruning expired ones.
 func (m *Manager) RunSnapshotTask(id string) (*SnapshotTask, string, error) {
+	now := time.Now()
+	taskCopy, err := m.prepareSnapshotTaskRun(id, now)
+	if err != nil {
+		return nil, "", err
+	}
+	return m.finishSnapshotTaskRun(id, taskCopy, now)
+}
+
+func (m *Manager) prepareSnapshotTaskRun(id string, now time.Time) (*SnapshotTask, error) {
 	id = strings.TrimSpace(id)
 
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	t, ok := m.snapTasks[id]
 	if !ok {
-		m.mu.Unlock()
-		return nil, "", fmt.Errorf("snapshot task '%s' not found", id)
+		return nil, fmt.Errorf("snapshot task '%s' not found", id)
 	}
 	if strings.ToUpper(t.State) == "RUNNING" {
-		m.mu.Unlock()
-		return nil, "", fmt.Errorf("snapshot task '%s' is already running", id)
+		return nil, fmt.Errorf("snapshot task '%s' is already running", id)
 	}
 	taskCopy := cloneSnapshotTask(t)
 	t.State = "RUNNING"
+	t.LastRun = now
 	t.LastMessage = "Creating snapshot..."
-	m.mu.Unlock()
+	return taskCopy, nil
+}
 
-	now := time.Now()
+func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now time.Time) (*SnapshotTask, string, error) {
+	id = strings.TrimSpace(id)
 	snapName := expandNamingSchema(taskCopy.NamingSchema, now)
 	if m.snapshotNameExists(taskCopy.Dataset, snapName) {
 		snapName = fmt.Sprintf("%s-%02d", snapName, now.Second())
@@ -537,7 +548,7 @@ func (m *Manager) RunSnapshotTask(id string) (*SnapshotTask, string, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t, ok = m.snapTasks[id]
+	t, ok := m.snapTasks[id]
 	if !ok {
 		return nil, "", fmt.Errorf("snapshot task '%s' was removed during execution", id)
 	}
@@ -602,7 +613,11 @@ func sameCronMinute(a, b time.Time) bool {
 
 func (m *Manager) runDueSnapshotTasks(now time.Time) int {
 	tasks := m.ListSnapshotTasks()
-	executed := 0
+	type preparedRun struct {
+		id       string
+		taskCopy *SnapshotTask
+	}
+	var due []preparedRun
 	for _, t := range tasks {
 		if !t.Enabled || strings.ToUpper(t.State) == "RUNNING" {
 			continue
@@ -612,12 +627,22 @@ func (m *Manager) runDueSnapshotTasks(now time.Time) int {
 			continue
 		}
 		if matchesCronSchedule(t.Schedule, now) {
-			if _, _, err := m.RunSnapshotTask(t.ID); err == nil {
-				executed++
+			if tc, err := m.prepareSnapshotTaskRun(t.ID, now); err == nil {
+				due = append(due, preparedRun{id: t.ID, taskCopy: tc})
 			}
 		}
 	}
-	return executed
+	for _, item := range due {
+		p := item
+		if m.mockMode {
+			_, _, _ = m.finishSnapshotTaskRun(p.id, p.taskCopy, now)
+		} else {
+			go func() {
+				_, _, _ = m.finishSnapshotTaskRun(p.id, p.taskCopy, now)
+			}()
+		}
+	}
+	return len(due)
 }
 
 func (m *Manager) startSnapshotScheduler() {

@@ -81,7 +81,11 @@ func TestDiskManager_OperationsAndSync(t *testing.T) {
 
 	// Test WipeDisk protections
 	if nvme0 != nil {
-		nvme0.IsSystemDisk = true
+		m.mu.Lock()
+		if cachedNvme, ok := m.cachedDisks["nvme0n1"]; ok {
+			cachedNvme.IsSystemDisk = true
+		}
+		m.mu.Unlock()
 		if err := m.WipeDisk("nvme0n1", "quick"); err == nil {
 			t.Errorf("expected WipeDisk on system disk nvme0n1 to be blocked")
 		}

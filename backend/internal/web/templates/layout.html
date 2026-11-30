@@ -39,7 +39,7 @@
         isEditingShare: false,
         shareCustomPathMode: false,
         shareFormError: '',
-        shareForm: { name: '', origName: '', path: '', origPath: '', proto: 'smb', access: 'restricted', allowed_clients: '*', users: [] },
+        shareForm: { name: '', origName: '', path: '', origPath: '', comment: '', time_machine: false, proto: 'smb', access: 'restricted', allowed_clients: '*', users: [] },
         setTab(tab) {
           this.currentTab = tab;
           window.currentTab = tab;
@@ -250,12 +250,12 @@
           return s || '0 2 * * *';
         },
         computeDefaultRemotePath(sourcePath, currentRemotePath) {
+          if (currentRemotePath && currentRemotePath !== '/backup' && currentRemotePath !== 'backup') {
+            return currentRemotePath.startsWith('/') ? currentRemotePath : '/' + currentRemotePath;
+          }
           if (!sourcePath) return '/backup';
           const rel = sourcePath.replace(/^\/mnt\//, '').replace(/^\//, '');
           if (!rel) return '/backup';
-          if (currentRemotePath && currentRemotePath !== '/backup' && currentRemotePath !== 'backup' && currentRemotePath.replace(/^\//, '').endsWith(rel)) {
-            return currentRemotePath.startsWith('/') ? currentRemotePath : '/' + currentRemotePath;
-          }
           return '/backup/' + rel;
         },
         openCreateCloudSync() {
@@ -387,7 +387,7 @@
           this.isEditingShare = false;
           this.shareFormError = '';
           const targetPath = path || '';
-          this.shareForm = { name: name || '', origName: '', path: targetPath, origPath: '', proto: proto || 'smb', access: 'restricted', allowed_clients: '*', users: [] };
+          this.shareForm = { name: name || '', origName: '', path: targetPath, origPath: '', comment: '', time_machine: false, proto: proto || 'smb', access: 'restricted', allowed_clients: '*', users: [] };
           this.openShareModal = true;
           this.triggerHtmxRefresh('refreshShareDatasets');
           this.triggerHtmxRefresh('refreshShareUsers');
@@ -397,7 +397,7 @@
             this.shareCustomPathMode = window.nasSyncSharePathMode ? window.nasSyncSharePathMode(targetPath) : false;
           });
         },
-        openEditSmbShare(name, path, readOnly, guestOk, usersStr) {
+        openEditSmbShare(name, path, readOnly, guestOk, usersStr, comment, timeMachine) {
           let u = [];
           if (usersStr) {
             u = usersStr.split(',').map(s => s.trim()).filter(Boolean);
@@ -415,6 +415,8 @@
             origName: name || '',
             path: path || '',
             origPath: path || '',
+            comment: comment || '',
+            time_machine: Boolean(timeMachine),
             proto: 'smb',
             access: access,
             allowed_clients: '*',

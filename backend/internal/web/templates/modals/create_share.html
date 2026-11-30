@@ -22,6 +22,12 @@
       <!-- For NFS, submit path as fallback name -->
       <input type="hidden" name="name" :value="shareForm.name || shareForm.path" :disabled="shareForm.proto === 'smb'">
 
+      <!-- Share Comment / Description (SMB only) -->
+      <div class="form-group" x-show="shareForm.proto === 'smb'">
+        <label>Description / Comment (Optional)</label>
+        <input type="text" name="comment" x-model="shareForm.comment" :disabled="shareForm.proto !== 'smb'" placeholder="Optional share description">
+      </div>
+
       <!-- Dataset / Mountpoint Selector -->
       <div class="form-group">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem; gap: 0.5rem; flex-wrap: wrap;">
@@ -87,6 +93,14 @@
         <span class="text-dim" style="font-size: 0.7rem;">
           Select the users who should have access. If no users are selected, all NAS users (@nasusers) will have access.
         </span>
+      </div>
+
+      <div class="form-group" x-show="shareForm.proto === 'smb'" style="margin-top: 0.35rem;">
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 500;">
+          <input type="hidden" name="time_machine" :value="shareForm.time_machine ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+          <input type="checkbox" x-model="shareForm.time_machine" style="width: auto; margin: 0;">
+          <span>Enable macOS Time Machine Support (vfs_fruit)</span>
+        </label>
       </div>
 
       <div class="modal-actions">

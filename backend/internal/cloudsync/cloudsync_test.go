@@ -388,6 +388,26 @@ func TestCloudSync_DetectPostgresDataDirs(t *testing.T) {
 	}
 }
 
+func TestCloudSync_CustomRemotePathPreserved(t *testing.T) {
+	m := NewManager(true, "")
+	job := &SyncJob{
+		Name:             "Custom Archive Path",
+		SourcePath:       "/mnt/DATA/Fileshare",
+		RemoteCredential: "hetzner_sftp",
+		RemotePath:       "/backup/HetznerArchiv2026",
+		Direction:        DirectionPush,
+		Schedule:         "0 2 * * *",
+		Enabled:          true,
+	}
+	if err := m.SaveJob(job); err != nil {
+		t.Fatalf("SaveJob failed: %v", err)
+	}
+	if job.RemotePath != "/backup/HetznerArchiv2026" {
+		t.Fatalf("expected custom RemotePath '/backup/HetznerArchiv2026' to be preserved, got %q", job.RemotePath)
+	}
+}
+
+
 
 
 
