@@ -34,6 +34,7 @@ const (
 	EventSystemOverload     EventKey = "system_overload"
 	EventAuthLoginFailed    EventKey = "auth_login_failed"
 	EventSystemStartup      EventKey = "system_startup"
+	EventUpdateAvailable    EventKey = "update_available"
 )
 
 // EmailConfig holds SMTP channel configuration.
@@ -74,6 +75,7 @@ type EventSubscriptions struct {
 	SystemOverload     bool `json:"system_overload"`
 	AuthLoginFailed    bool `json:"auth_login_failed"`
 	SystemStartup      bool `json:"system_startup"`
+	UpdateAvailable    bool `json:"update_available"`
 }
 
 // Config combines channels, event subscriptions, and anti-spam cooldown settings.
@@ -124,6 +126,7 @@ func DefaultConfig() Config {
 			SystemOverload:     true,
 			AuthLoginFailed:    true,
 			SystemStartup:      true,
+			UpdateAvailable:    true,
 		},
 		CooldownMinutes: 360, // 6 hours default cooldown for persistent state alerts
 	}
@@ -318,6 +321,8 @@ func (c Config) IsEventEnabled(key EventKey) bool {
 		return c.Events.AuthLoginFailed
 	case EventSystemStartup:
 		return c.Events.SystemStartup
+	case EventUpdateAvailable:
+		return c.Events.UpdateAvailable
 	default:
 		return false
 	}

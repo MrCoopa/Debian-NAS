@@ -26,6 +26,15 @@
     </div>
 
     <div class="omv-topbar-right">
+      {{if and .UpdateStatus .UpdateStatus.UpdateAvailable}}
+        <button type="button"
+                @click="setTab('system')"
+                title="DebianNAS Update Available ({{.UpdateStatus.LatestShort}}) — Click to review &amp; install"
+                style="display: inline-flex; align-items: center; gap: 0.35rem; background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 999px; padding: 2px 9px; font-size: 0.72rem; font-weight: 700; cursor: pointer; margin-right: 0.35rem;">
+          <span>&#11015;</span>
+          <span>Update Ready ({{.UpdateStatus.LatestShort}})</span>
+        </button>
+      {{end}}
       <span class="omv-host-label font-mono">{{if .System.Hostname}}{{.System.Hostname}}{{else}}debian-nas.local{{end}}</span>
       <span class="omv-topbar-divider">|</span>
 

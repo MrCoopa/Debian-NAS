@@ -243,6 +243,10 @@
               <input type="checkbox" name="evt_system_startup" value="true" {{if .NotifyConfig.Events.SystemStartup}}checked{{end}} style="width: auto; margin-top: 2px;">
               <span><b style="color: #86efac;">NAS Daemon Started / System Reboot</b><br><span class="text-dim" style="font-size: 0.71rem;">Notification when nasd comes back online after reboot</span></span>
             </label>
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; margin: 0;">
+              <input type="checkbox" name="evt_update_available" value="true" {{if .NotifyConfig.Events.UpdateAvailable}}checked{{end}} style="width: auto; margin-top: 2px;">
+              <span><b style="color: #93c5fd;">GitHub Update Available</b><br><span class="text-dim" style="font-size: 0.71rem;">Daily check discovers a new DebianNAS release/commit on GitHub</span></span>
+            </label>
           </div>
         </div>
       </div>

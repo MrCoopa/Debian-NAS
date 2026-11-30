@@ -99,6 +99,7 @@ type ViewData struct {
 	NotifyHistory    []notify.DeliveryLog
 	HasEmailPassword bool
 	HasPushoverToken bool
+	UpdateStatus     system.UpdateStatus
 }
 
 type viewFetchMask struct {
@@ -361,6 +362,9 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 		vd.NotifyHistory = s.notify.GetHistory()
 		vd.HasEmailPassword = s.notify.HasEmailPassword()
 		vd.HasPushoverToken = s.notify.HasPushoverToken()
+	}
+	if s.updater != nil {
+		vd.UpdateStatus = s.updater.GetStatus()
 	}
 
 	s.populateNotificationsAndJobs(vd)
@@ -824,6 +828,23 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 		} else if s.notify != nil && vd.System.Memory.UsedPercent < 88 {
 			s.notify.ClearDedupKey("sys-ram-high")
 		}
+	}
+
+	// 5.5 GitHub Update Available Alert
+	if vd.UpdateStatus.UpdateAvailable {
+		msg := vd.UpdateStatus.LatestMessage
+		if msg == "" {
+			msg = fmt.Sprintf("New version %s is available on GitHub", vd.UpdateStatus.LatestShort)
+		}
+		alerts = append(alerts, NotificationItem{
+			ID:        "sys-update-" + vd.UpdateStatus.LatestShort,
+			Category:  "SYSTEM",
+			Severity:  "info",
+			Title:     fmt.Sprintf("DebianNAS Update Available (%s)", vd.UpdateStatus.LatestShort),
+			Message:   msg,
+			Timestamp: vd.UpdateStatus.GetLastCheckedText(),
+			TargetTab: "system",
+		})
 	}
 
 	s.eventMu.RLock()
@@ -2645,6 +2666,7 @@ func (s *Server) parseNotificationForm(r *http.Request) notify.Config {
 			SystemOverload:     parseBool("evt_system_overload"),
 			AuthLoginFailed:    parseBool("evt_auth_login_failed"),
 			SystemStartup:      parseBool("evt_system_startup"),
+			UpdateAvailable:    parseBool("evt_update_available"),
 		},
 		CooldownMinutes: cooldown,
 	}
@@ -2698,5 +2720,40 @@ func (s *Server) handleUIActionClearNotificationHistory(w http.ResponseWriter, r
 	}
 	s.setHXTrigger(w, "Notification delivery log cleared", "info")
 	s.handleUIPartialNotificationSettings(w, r)
+}
+
+func (s *Server) handleUIPartialSystemUpdates(w http.ResponseWriter, r *http.Request) {
+	s.renderUIPartial(w, "partials/system_updates.html", s.buildPartialViewData(viewFetchMask{}, r))
+}
+
+func (s *Server) handleUIActionCheckUpdates(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		s.setHXTrigger(w, "Update manager not initialized", "error")
+		s.handleUIPartialSystemUpdates(w, r)
+		return
+	}
+	st, err := s.updater.CheckForUpdates()
+	if err != nil {
+		s.setHXTrigger(w, "GitHub update check failed: "+err.Error(), "error")
+	} else if st.UpdateAvailable {
+		s.setHXTrigger(w, fmt.Sprintf("New update available on GitHub (%s)", st.LatestShort), "info", "refreshNotifications")
+	} else {
+		s.setHXTrigger(w, "DebianNAS is already up to date ("+st.CurrentShort+")", "success")
+	}
+	s.handleUIPartialSystemUpdates(w, r)
+}
+
+func (s *Server) handleUIActionInstallUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		s.setHXTrigger(w, "Update manager not initialized", "error")
+		s.handleUIPartialSystemUpdates(w, r)
+		return
+	}
+	if err := s.updater.InstallUpdate(); err != nil {
+		s.setHXTrigger(w, "Could not start update: "+err.Error(), "error")
+	} else {
+		s.setHXTrigger(w, "Installing update from GitHub — daemon will rebuild and restart automatically", "info")
+	}
+	s.handleUIPartialSystemUpdates(w, r)
 }
 

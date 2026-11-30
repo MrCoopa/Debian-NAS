@@ -1709,6 +1709,30 @@ func TestUI_NotificationSettingsSaveAndTest(t *testing.T) {
 	}
 }
 
+func TestUI_SystemUpdatesCheckAndPartial(t *testing.T) {
+	srv := createTestServer(t)
+	handler := srv.Routes()
+
+	checkReq := httptest.NewRequest("POST", "/ui/actions/system/updates/check", nil)
+	checkRR := httptest.NewRecorder()
+	handler.ServeHTTP(checkRR, checkReq)
+	if checkRR.Code != http.StatusOK {
+		t.Fatalf("POST /ui/actions/system/updates/check failed with %d", checkRR.Code)
+	}
+	body := checkRR.Body.String()
+	if !strings.Contains(body, "system-updates-container") || !strings.Contains(body, "Check for Updates") {
+		t.Fatalf("expected system-updates-container markup, got: %s", body)
+	}
+
+	apiReq := httptest.NewRequest("GET", "/api/v1/system/updates", nil)
+	apiRR := httptest.NewRecorder()
+	handler.ServeHTTP(apiRR, apiReq)
+	if apiRR.Code != http.StatusOK || !strings.Contains(apiRR.Body.String(), "MrCoopa/Debian-NAS") {
+		t.Fatalf("GET /api/v1/system/updates unexpected response: %d %s", apiRR.Code, apiRR.Body.String())
+	}
+}
+
+
 
 
 

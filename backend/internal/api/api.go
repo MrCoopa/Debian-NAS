@@ -32,6 +32,7 @@ type Server struct {
 	shares      *shares.Manager
 	cloudsync   *cloudsync.Manager
 	notify      *notify.Manager
+	updater     *system.UpdateManager
 	staticFS    fs.FS
 	web         *web.Engine
 	startTime   time.Time
@@ -66,11 +67,22 @@ func NewServer(
 		shares:      sm,
 		cloudsync:   cm,
 		notify:      notify.NewManager(mockMode, ""),
+		updater:     system.NewUpdateManager(mockMode),
 		staticFS:    staticFS,
 		web:         webEngine,
 		startTime:   time.Now(),
 		snapPages:   make(map[string]int),
 		snapFilters: make(map[string]string),
+	}
+
+	if srv.updater != nil {
+		srv.updater.SetOnUpdateAvailable(func(st system.UpdateStatus) {
+			msg := fmt.Sprintf("New DebianNAS update available (%s): %s", st.LatestShort, st.LatestMessage)
+			srv.recordEvent(msg, "info", "refreshNotifications")
+			if srv.notify != nil {
+				srv.notify.Notify(notify.EventUpdateAvailable, "update-available:"+st.LatestCommit, "DebianNAS Update Available ("+st.LatestShort+")", msg, "info")
+			}
+		})
 	}
 
 	if cm != nil {
@@ -125,6 +137,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/system", s.handleSystemStatus)
 	mux.HandleFunc("GET /api/v1/system/arc", s.handleGetArcConfig)
 	mux.HandleFunc("POST /api/v1/system/arc", s.handleSetArcConfig)
+	mux.HandleFunc("GET /api/v1/system/updates", s.handleGetUpdates)
+	mux.HandleFunc("POST /api/v1/system/updates/check", s.handleCheckUpdates)
+	mux.HandleFunc("POST /api/v1/system/updates/install", s.handleInstallUpdate)
 
 	// 2. Disks & Standby Control (45Drives Houston Chassis & SMART)
 	mux.HandleFunc("GET /api/v1/disks", s.handleListDisks)
@@ -209,6 +224,9 @@ func (s *Server) Routes() http.Handler {
 		mux.HandleFunc("POST /ui/actions/notifications/save", s.handleUIActionSaveNotificationSettings)
 		mux.HandleFunc("POST /ui/actions/notifications/test", s.handleUIActionTestNotificationChannel)
 		mux.HandleFunc("POST /ui/actions/notifications/history/clear", s.handleUIActionClearNotificationHistory)
+		mux.HandleFunc("GET /ui/partials/system-updates", s.handleUIPartialSystemUpdates)
+		mux.HandleFunc("POST /ui/actions/system/updates/check", s.handleUIActionCheckUpdates)
+		mux.HandleFunc("POST /ui/actions/system/updates/install", s.handleUIActionInstallUpdate)
 		mux.HandleFunc("GET /ui/partials/pools", s.handleUIPartialPools)
 		mux.HandleFunc("GET /ui/partials/disks", s.handleUIPartialDisks)
 		mux.HandleFunc("GET /ui/partials/datasets", s.handleUIPartialDatasets)
@@ -2026,5 +2044,38 @@ func (s *Server) handleTestNotifyChannel(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "sent", "channel": channel})
+}
+
+func (s *Server) handleGetUpdates(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Update manager not initialized")
+		return
+	}
+	s.jsonResponse(w, http.StatusOK, s.updater.GetStatus())
+}
+
+func (s *Server) handleCheckUpdates(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Update manager not initialized")
+		return
+	}
+	st, err := s.updater.CheckForUpdates()
+	if err != nil {
+		s.jsonResponse(w, http.StatusBadGateway, map[string]any{"status": st, "error": err.Error()})
+		return
+	}
+	s.jsonResponse(w, http.StatusOK, st)
+}
+
+func (s *Server) handleInstallUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Update manager not initialized")
+		return
+	}
+	if err := s.updater.InstallUpdate(); err != nil {
+		s.errorResponse(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.jsonResponse(w, http.StatusAccepted, s.updater.GetStatus())
 }
 

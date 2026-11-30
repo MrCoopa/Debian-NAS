@@ -1,0 +1,151 @@
+<div id="system-updates-container"
+     class="table-card"
+     {{if and .UpdateStatus (or (eq .UpdateStatus.State "INSTALLING") (eq .UpdateStatus.State "RESTARTING") (eq .UpdateStatus.State "CHECKING"))}}
+     hx-get="/ui/partials/system-updates"
+     hx-trigger="every 2s"
+     hx-swap="outerHTML"
+     {{end}}>
+  <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+    <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+      <span class="toolbar-title">&#128260; Software Updates (GitHub)</span>
+      {{if .UpdateStatus}}
+        {{if eq .UpdateStatus.State "UPDATE_AVAILABLE"}}
+          <span class="badge-status amber" style="font-size: 0.72rem;">Update Available ({{.UpdateStatus.LatestShort}})</span>
+        {{else if or (eq .UpdateStatus.State "INSTALLING") (eq .UpdateStatus.State "CHECKING")}}
+          <span class="badge-status blue" style="font-size: 0.72rem;">{{.UpdateStatus.StepMessage}}</span>
+        {{else if eq .UpdateStatus.State "RESTARTING"}}
+          <span class="badge-status blue" style="font-size: 0.72rem;">Restarting nasd.service...</span>
+        {{else if eq .UpdateStatus.State "ERROR"}}
+          <span class="badge-status red" style="font-size: 0.72rem;">Check / Update Failed</span>
+        {{else if eq .UpdateStatus.State "UP_TO_DATE"}}
+          <span class="badge-status green" style="font-size: 0.72rem;">Up to Date</span>
+        {{else}}
+          <span class="badge-status slate" style="font-size: 0.72rem;">Ready</span>
+        {{end}}
+      {{else}}
+        <span class="badge-status slate" style="font-size: 0.72rem;">Auto-Check Daily</span>
+      {{end}}
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+      <button type="button"
+              class="btn btn-secondary btn-sm"
+              hx-post="/ui/actions/system/updates/check"
+              hx-target="#system-updates-container"
+              hx-swap="outerHTML"
+              {{if and .UpdateStatus (or (eq .UpdateStatus.State "INSTALLING") (eq .UpdateStatus.State "RESTARTING"))}}disabled{{end}}>
+        &#8635; Check for Updates
+      </button>
+
+      {{if and .UpdateStatus .UpdateStatus.UpdateAvailable}}
+      <button type="button"
+              class="btn btn-primary btn-sm"
+              hx-post="/ui/actions/system/updates/install"
+              hx-target="#system-updates-container"
+              hx-swap="outerHTML"
+              hx-confirm="Update DebianNAS from GitHub ({{.UpdateStatus.CurrentShort}} &rarr; {{.UpdateStatus.LatestShort}})? This will pull the latest code, rebuild nasd, and briefly restart the web interface."
+              {{if or (eq .UpdateStatus.State "INSTALLING") (eq .UpdateStatus.State "RESTARTING")}}disabled{{end}}
+              style="background: linear-gradient(135deg, #0ea5e9, #2563eb); border-color: #38bdf8;">
+        &#11015; Install Update &amp; Restart
+      </button>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="table-responsive">
+    <table class="pf-table">
+      <tbody>
+        <tr>
+          <td style="width: 220px; font-weight: 600;">GitHub Repository</td>
+          <td class="font-mono">
+            <span class="text-blue">{{if and .UpdateStatus .UpdateStatus.Repo}}{{.UpdateStatus.Repo}}{{else}}MrCoopa/Debian-NAS{{end}}</span>
+            <span class="text-dim"> (branch: {{if and .UpdateStatus .UpdateStatus.Branch}}{{.UpdateStatus.Branch}}{{else}}main{{end}})</span>
+          </td>
+        </tr>
+        <tr>
+          <td style="font-weight: 600;">Installed Version</td>
+          <td>
+            {{if and .UpdateStatus .UpdateStatus.CurrentShort}}
+              <span class="badge font-mono" style="background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(59,130,246,0.35); padding: 2px 7px;">{{.UpdateStatus.CurrentShort}}</span>
+              <span style="margin-left: 0.45rem;">{{.UpdateStatus.CurrentMessage}}</span>
+              {{if .UpdateStatus.CurrentDate}}<span class="text-dim" style="font-size: 0.76rem; margin-left: 0.4rem;">({{.UpdateStatus.CurrentDate}})</span>{{end}}
+            {{else}}
+              <span class="text-dim">Local Git revision unavailable</span>
+            {{end}}
+          </td>
+        </tr>
+        <tr>
+          <td style="font-weight: 600;">Latest on GitHub</td>
+          <td>
+            {{if and .UpdateStatus .UpdateStatus.LatestShort}}
+              <span class="badge font-mono" style="background: {{if .UpdateStatus.UpdateAvailable}}rgba(245,158,11,0.18){{else}}rgba(16,185,129,0.18){{end}}; color: {{if .UpdateStatus.UpdateAvailable}}#fcd34d{{else}}#6ee7b7{{end}}; border: 1px solid {{if .UpdateStatus.UpdateAvailable}}rgba(245,158,11,0.4){{else}}rgba(16,185,129,0.4){{end}}; padding: 2px 7px;">{{.UpdateStatus.LatestShort}}</span>
+              <span style="margin-left: 0.45rem;">{{.UpdateStatus.LatestMessage}}</span>
+              {{if .UpdateStatus.LatestDate}}<span class="text-dim" style="font-size: 0.76rem; margin-left: 0.4rem;">({{.UpdateStatus.LatestDate}})</span>{{end}}
+            {{else}}
+              <span class="text-dim">Click "Check for Updates" to query GitHub</span>
+            {{end}}
+          </td>
+        </tr>
+        <tr>
+          <td style="font-weight: 600;">Automatic Schedule</td>
+          <td class="text-dim">
+            Checks GitHub automatically <strong style="color: #e2e8f0;">once every 24 hours</strong>
+            {{if .UpdateStatus}}
+              &nbsp;&bull;&nbsp; Last checked: <span class="font-mono" style="color: #cbd5e1;">{{.UpdateStatus.GetLastCheckedText}}</span>
+              &nbsp;&bull;&nbsp; Next check: <span class="font-mono" style="color: #cbd5e1;">{{.UpdateStatus.GetNextCheckText}}</span>
+            {{end}}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  {{if and .UpdateStatus .UpdateStatus.UpdateAvailable .UpdateStatus.PendingCommits}}
+  <div style="padding: 0.9rem 1.1rem; border-top: 1px solid var(--pf-border-color); background: rgba(245, 158, 11, 0.05);">
+    <div style="font-weight: 700; font-size: 0.80rem; color: #fcd34d; margin-bottom: 0.5rem;">
+      &#128221; What's New ({{if .UpdateStatus.CommitsBehind}}{{.UpdateStatus.CommitsBehind}}{{else}}{{len .UpdateStatus.PendingCommits}}{{end}} commit(s) available)
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 0.35rem; max-height: 220px; overflow-y: auto;">
+      {{range $c := .UpdateStatus.PendingCommits}}
+      <div style="display: flex; align-items: baseline; gap: 0.6rem; font-size: 0.78rem; padding: 0.25rem 0.4rem; background: rgba(15, 23, 42, 0.45); border-radius: 4px;">
+        <span class="font-mono" style="color: #60a5fa; font-weight: 600; flex-shrink: 0;">{{$c.Short}}</span>
+        <span style="color: #e2e8f0; flex: 1;">{{$c.Message}}</span>
+        <span class="text-dim font-mono" style="font-size: 0.71rem; flex-shrink: 0;">{{$c.Date}}</span>
+      </div>
+      {{end}}
+    </div>
+  </div>
+  {{end}}
+
+  {{if and .UpdateStatus (or .UpdateStatus.LastError .UpdateStatus.InstallLog)}}
+  <div style="padding: 0.85rem 1.1rem; border-top: 1px solid var(--pf-border-color); background: rgba(15, 23, 42, 0.55);">
+    {{if .UpdateStatus.LastError}}
+      <div style="color: #fca5a5; font-size: 0.78rem; font-weight: 600; margin-bottom: 0.4rem;">
+        Error: {{.UpdateStatus.LastError}}
+      </div>
+    {{end}}
+    {{if .UpdateStatus.InstallLog}}
+      <pre class="font-mono" style="margin: 0; font-size: 0.73rem; color: #cbd5e1; white-space: pre-wrap; max-height: 180px; overflow-y: auto;">{{.UpdateStatus.InstallLog}}</pre>
+    {{end}}
+  </div>
+  {{end}}
+
+  {{if and .UpdateStatus (eq .UpdateStatus.State "RESTARTING")}}
+  <script>
+    (function () {
+      if (window.__nasUpdateReconnectTimer) return;
+      window.__nasUpdateReconnectTimer = setInterval(function () {
+        fetch('/api/v1/auth/status', { cache: 'no-store' })
+          .then(function (r) {
+            if (r.ok || r.status === 401) {
+              clearInterval(window.__nasUpdateReconnectTimer);
+              window.__nasUpdateReconnectTimer = null;
+              window.location.reload();
+            }
+          })
+          .catch(function () {});
+      }, 2500);
+    })();
+  </script>
+  {{end}}
+</div>
