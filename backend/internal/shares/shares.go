@@ -1046,7 +1046,7 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   force create mode = 0664\n")
 	sb.WriteString("   force directory mode = 0775\n")
 	sb.WriteString("   change notify = yes\n")
-	sb.WriteString("   kernel change notify = no\n")
+	sb.WriteString("   kernel change notify = yes\n")
 	sb.WriteString("   ea support = yes\n")
 	sb.WriteString("   store dos attributes = yes\n")
 	sb.WriteString("   map archive = no\n")
