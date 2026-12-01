@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -744,92 +743,6 @@ func (m *Manager) AbortJob(jobID string) error {
 	return nil
 }
 
-func hasLegacyCryptSaltWithoutPassword2(rcloneConfPath, remoteName string) bool {
-	if rcloneConfPath == "" || remoteName == "" {
-		return false
-	}
-	b, err := os.ReadFile(rcloneConfPath)
-	if err != nil {
-		return false
-	}
-	inSection := false
-	isCrypt := false
-	hasLegacySalt := false
-	hasPassword2 := false
-	targetHeader := "[" + remoteName + "]"
-	for _, rawLine := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			if inSection {
-				break
-			}
-			inSection = (line == targetHeader)
-			continue
-		}
-		if !inSection {
-			continue
-		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(parts[0]))
-		val := strings.TrimSpace(parts[1])
-		switch key {
-		case "type":
-			isCrypt = strings.EqualFold(val, "crypt")
-		case "salt":
-			if val != "" {
-				hasLegacySalt = true
-			}
-		case "password2":
-			if val != "" {
-				hasPassword2 = true
-			}
-		}
-	}
-	return isCrypt && hasLegacySalt && !hasPassword2
-}
-
-func (m *Manager) ensureJobCryptRemoteLocked(job *SyncJob) error {
-	if job == nil || !job.EncryptionEnabled {
-		return nil
-	}
-	if job.EncryptionPassword == "" {
-		return fmt.Errorf("encryption password is required when encryption is enabled")
-	}
-	cryptName := fmt.Sprintf("cs_crypt_%s", job.ID)
-	underlying := ""
-	if job.RemoteCredential != "" {
-		underlying = fmt.Sprintf("%s:%s", job.RemoteCredential, strings.TrimPrefix(job.RemotePath, "/"))
-	} else if job.RemoteTarget != "" {
-		underlying = job.RemoteTarget
-	}
-	if underlying == "" {
-		return nil
-	}
-	fnEnc := job.FilenameEncryption
-	if fnEnc == "" {
-		fnEnc = "standard"
-	}
-	if job.EncryptionSalt != "" && hasLegacyCryptSaltWithoutPassword2(m.rcloneConfig, cryptName) {
-		log.Printf("[CLOUDSYNC] Legacy crypt remote '%s' for job '%s' used ignored 'salt=' key without 'password2='; clearing EncryptionSalt to preserve compatibility with existing encrypted backups", cryptName, job.Name)
-		job.EncryptionSalt = ""
-		m.saveJobsConfig()
-	}
-	return m.createRemoteLocked(CreateRemoteRequest{
-		Name:               cryptName,
-		Type:               "crypt",
-		Remote:             underlying,
-		Password:           job.EncryptionPassword,
-		Salt:               job.EncryptionSalt,
-		FilenameEncryption: fnEnc,
-	})
-}
-
 func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePull bool) error {
 	m.mu.Lock()
 	job, exists := m.jobs[jobID]
@@ -860,9 +773,29 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			m.mu.Unlock()
 			return fmt.Errorf("encryption is enabled for job '%s' but no encryption password is set", job.Name)
 		}
-		if err := m.ensureJobCryptRemoteLocked(job); err != nil {
-			m.mu.Unlock()
-			return fmt.Errorf("failed to configure encrypted remote: %w", err)
+		cryptName := fmt.Sprintf("cs_crypt_%s", job.ID)
+		underlying := ""
+		if job.RemoteCredential != "" {
+			underlying = fmt.Sprintf("%s:%s", job.RemoteCredential, strings.TrimPrefix(job.RemotePath, "/"))
+		} else if job.RemoteTarget != "" {
+			underlying = job.RemoteTarget
+		}
+		if underlying != "" {
+			fnEnc := job.FilenameEncryption
+			if fnEnc == "" {
+				fnEnc = "standard"
+			}
+			if err := m.createRemoteLocked(CreateRemoteRequest{
+				Name:               cryptName,
+				Type:               "crypt",
+				Remote:             underlying,
+				Password:           job.EncryptionPassword,
+				Salt:               job.EncryptionSalt,
+				FilenameEncryption: fnEnc,
+			}); err != nil {
+				m.mu.Unlock()
+				return fmt.Errorf("failed to configure encrypted remote: %w", err)
+			}
 		}
 	}
 
@@ -1372,8 +1305,23 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 		if job.FilenameEncryption == "" {
 			job.FilenameEncryption = "standard"
 		}
-		if err := m.ensureJobCryptRemoteLocked(job); err != nil {
-			return fmt.Errorf("failed to create encrypted rclone remote: %w", err)
+		underlying := ""
+		if job.RemoteCredential != "" {
+			underlying = fmt.Sprintf("%s:%s", job.RemoteCredential, strings.TrimPrefix(job.RemotePath, "/"))
+		} else if job.RemoteTarget != "" {
+			underlying = job.RemoteTarget
+		}
+		if underlying != "" {
+			if err := m.createRemoteLocked(CreateRemoteRequest{
+				Name:               cryptName,
+				Type:               "crypt",
+				Remote:             underlying,
+				Password:           job.EncryptionPassword,
+				Salt:               job.EncryptionSalt,
+				FilenameEncryption: job.FilenameEncryption,
+			}); err != nil {
+				return fmt.Errorf("failed to create encrypted rclone remote: %w", err)
+			}
 		}
 	} else {
 		_ = m.deleteRemoteLocked(cryptName)
