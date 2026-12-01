@@ -407,6 +407,93 @@ func TestCloudSync_CustomRemotePathPreserved(t *testing.T) {
 	}
 }
 
+func TestCloudSync_CryptPassword2_StaleRemoteTarget_And_RestoreDryRun(t *testing.T) {
+	// 1. Crypt remote MUST emit password2=<salt>, NOT salt=<salt>
+	args, err := buildCreateRemoteArgs(CreateRemoteRequest{
+		Name:               "my_crypt",
+		Type:               "crypt",
+		Remote:             "hetzner:backup",
+		Password:           "pw123",
+		Salt:               "salt456",
+		FilenameEncryption: "standard",
+	}, "/etc/nas/rclone.conf")
+	if err != nil {
+		t.Fatalf("buildCreateRemoteArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "password2=salt456") || strings.Contains(joined, "salt=salt456") {
+		t.Fatalf("CRITICAL: crypt remote must use password2= instead of salt=, got args: %s", joined)
+	}
+	if _, err := buildCreateRemoteArgs(CreateRemoteRequest{Name: "-evil", Type: "sftp", Host: "h"}, ""); err == nil {
+		t.Fatal("expected flag-prefixed remote name to be rejected")
+	}
+	if _, err := buildCreateRemoteArgs(CreateRemoteRequest{Name: "ok", Type: "sftp", Host: "h", Extra: map[string]string{"bad-key": "1"}}, ""); err == nil {
+		t.Fatal("expected invalid Extra key to be rejected")
+	}
+
+	// 2. Editing RemotePath must immediately update RemoteTarget (no stale RemoteTarget)
+	m := NewManager(true, "")
+	job := &SyncJob{
+		Name:             "Editable Sync",
+		SourcePath:       "/mnt/DATA/docs",
+		RemoteCredential: "hetzner_storagebox",
+		RemotePath:       "/old/path",
+		Direction:        DirectionPush,
+		Schedule:         "0 2 * * *",
+		DryRun:           true,
+		Enabled:          true,
+	}
+	if err := m.SaveJob(job); err != nil {
+		t.Fatalf("SaveJob initial failed: %v", err)
+	}
+	if job.GetTarget() != "hetzner_storagebox:old/path" {
+		t.Fatalf("unexpected initial target: %q", job.GetTarget())
+	}
+
+	job.RemotePath = "/new/path"
+	if err := m.SaveJob(job); err != nil {
+		t.Fatalf("SaveJob edit failed: %v", err)
+	}
+	if job.GetTarget() != "hetzner_storagebox:new/path" {
+		t.Fatalf("expected RemoteTarget to update to 'hetzner_storagebox:new/path', got %q", job.GetTarget())
+	}
+
+	// 3. EncryptionEnabled without password must fail SaveJob
+	if err := m.SaveJob(&SyncJob{
+		Name:              "Broken Enc",
+		SourcePath:        "/mnt/DATA/docs",
+		RemoteCredential:  "hetzner_storagebox",
+		RemotePath:        "/enc",
+		EncryptionEnabled: true,
+		Schedule:          "0 2 * * *",
+	}); err == nil {
+		t.Fatal("expected SaveJob to reject EncryptionEnabled=true with empty password")
+	}
+
+	// 4. 1-Click RestoreJob on a job with DryRun=true must actually restore (not dry-run)
+	if err := m.RestoreJob(job.ID); err != nil {
+		t.Fatalf("RestoreJob failed: %v", err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	jobs, _ := m.ListJobs()
+	for _, j := range jobs {
+		if j.ID == job.ID {
+			if !strings.Contains(j.LastMessage, "Restore completed") {
+				t.Fatalf("expected RestoreJob to bypass job.DryRun and complete restore, got: %q", j.LastMessage)
+			}
+		}
+	}
+
+	// 5. findShareUserInConfigs reads nas-shares.conf
+	nasConf := filepath.Join(t.TempDir(), "nas-shares.conf")
+	if err := os.WriteFile(nasConf, []byte("[Docs]\n  path = /mnt/DATA/docs\n  valid users = niklas\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if u := findShareUserInConfigs("/mnt/DATA/docs/sub", []string{nasConf}); u != "niklas" {
+		t.Fatalf("expected findShareUserInConfigs to return 'niklas', got %q", u)
+	}
+}
+
 
 
 

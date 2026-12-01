@@ -901,6 +901,121 @@ func TestExecuteZfsPoolImport_NormalizesAndMounts(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("ReadOnly_Import_Isolates_Under_Altroot_Mnt", func(t *testing.T) {
+		var cmds []string
+		run := func(timeout time.Duration, name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, name+" "+strings.Join(args, " "))
+			return nil, nil
+		}
+		collect := func(target string) []zfsMountEntry { return nil }
+
+		if err := executeZfsPoolImport(run, collect, "foreign", "", false, true); err != nil {
+			t.Fatalf("readonly import failed: %v", err)
+		}
+		if len(cmds) == 0 || !strings.Contains(cmds[0], "-R /mnt") {
+			t.Fatalf("expected read-only import to pass -R /mnt, got cmds=%v", cmds)
+		}
+	})
+}
+
+func TestReleaseMounts_NeverRunsFuserOnUnmountedOrAlreadyUnmountedPaths(t *testing.T) {
+	var cmds []string
+	termCalled := false
+	mounts := []zfsMountEntry{
+		{name: "DATA/unmounted", mountpoint: "/mnt/DATA/unmounted", mounted: false},
+		{name: "DATA/clean", mountpoint: "/mnt/DATA/clean", mounted: true},
+	}
+
+	releaseMountsWithOps(mounts, true, mountReleaseOps{
+		run: func(timeout time.Duration, name string, args ...string) ([]byte, error) {
+			cmds = append(cmds, name+" "+strings.Join(args, " "))
+			return nil, nil // zfs unmount -f DATA/clean succeeds cleanly
+		},
+		isMounted: func(mp string) bool { return false },
+		termHolders: func(mp string) {
+			termCalled = true
+		},
+		fuserPath: "/usr/bin/fuser",
+	})
+
+	if termCalled {
+		t.Fatal("CRITICAL: terminateMountHolders must NOT be called for unmounted or cleanly unmounted entries")
+	}
+	for _, c := range cmds {
+		if strings.Contains(c, "fuser") || strings.Contains(c, "umount") {
+			t.Fatalf("CRITICAL: fuser/umount was invoked on unmounted/cleanly-unmounted path! cmds=%v", cmds)
+		}
+	}
+}
+
+func TestParseZpoolStatus_NumericGUID_Replacing_And_ScrubDetails(t *testing.T) {
+	output := `  pool: TANK
+ state: DEGRADED
+  scan: scrub in progress since Sun Nov  8 14:02:10 2026
+	12.4G scanned at 1.38G/s, 2.10G issued at 238M/s, 84.5G total
+	0B repaired, 24.8% done, 00:05:32 to go
+config:
+
+	NAME                      STATE     READ WRITE CKSUM
+	TANK                      DEGRADED     0     0     0
+	  mirror-0                DEGRADED     0     0     0
+	    replacing-0           DEGRADED     0     0     0
+	      1348291048291048291 UNAVAIL      0     0     0
+	      /dev/sdb            ONLINE       0     0     0
+	    /dev/sdc              ONLINE       0     0     0
+	logs
+	  mirror-1                ONLINE       0     0     0
+	    /dev/nvme0n1          ONLINE       0     0     0
+`
+	vdevs, scrub := parseZpoolStatus(strings.NewReader(output), "TANK")
+	if scrub.Speed != "238M/s" {
+		t.Errorf("expected parsed scrub speed '238M/s', got %q", scrub.Speed)
+	}
+	if scrub.TimeLeft != "00:05:32" {
+		t.Errorf("expected parsed scrub TimeLeft '00:05:32', got %q", scrub.TimeLeft)
+	}
+
+	var foundGUID, foundReplacing, foundLogDisk bool
+	for _, v := range vdevs {
+		if v.Name == "1348291048291048291" {
+			foundGUID = true
+			if v.Path != "" {
+				t.Errorf("numeric disk GUID must not get /dev/ prefix, got Path=%q", v.Path)
+			}
+			if !v.IsDisk {
+				t.Errorf("numeric disk GUID should be marked IsDisk=true")
+			}
+		}
+		if v.Name == "replacing-0" {
+			foundReplacing = true
+			if v.IsDisk {
+				t.Errorf("replacing-0 must be a group (IsDisk=false), not a physical disk")
+			}
+		}
+		if v.Name == "nvme0n1" {
+			foundLogDisk = true
+			if v.Type != "log" || v.Role != "log" {
+				t.Errorf("expected nvme0n1 under logs/mirror-1 to have Type/Role=log, got %q/%q", v.Type, v.Role)
+			}
+		}
+	}
+	if !foundGUID || !foundReplacing || !foundLogDisk {
+		t.Fatalf("missing expected parsed vdevs: guid=%v replacing=%v log=%v", foundGUID, foundReplacing, foundLogDisk)
+	}
+
+	// Authoritative zpool list health (e.g. SUSPENDED or DEGRADED with empty vdevs) must be preserved by syncPoolFields
+	p := &Pool{Name: "TANK", Health: PoolHealth("SUSPENDED")}
+	syncPoolFields(p)
+	if p.Health != PoolHealth("SUSPENDED") {
+		t.Fatalf("expected syncPoolFields to preserve SUSPENDED health, got %q", p.Health)
+	}
+
+	// ImportPool rejects flag-like nameOrID
+	m := NewManager(true)
+	if err := m.ImportPool("-f", "", false); err == nil {
+		t.Fatal("expected ImportPool to reject flag-prefixed nameOrID '-f'")
+	}
 }
 
 

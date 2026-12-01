@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -268,6 +269,8 @@ type runningTask struct {
 var (
 	rcloneNoOutputTimeout = 10 * time.Minute
 	rcloneStallTimeout    = 20 * time.Minute
+	rcloneFileMu          sync.Mutex
+	rcloneExtraKeyRegex   = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
 )
 
 type Manager struct {
@@ -459,40 +462,34 @@ func (m *Manager) CreateRemote(req CreateRemoteRequest) error {
 	return m.createRemoteLocked(req)
 }
 
-func (m *Manager) createRemoteLocked(req CreateRemoteRequest) error {
+func buildCreateRemoteArgs(req CreateRemoteRequest, rcloneConfig string) ([]string, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
-		return fmt.Errorf("remote name cannot be empty")
+		return nil, fmt.Errorf("remote name cannot be empty")
 	}
-	if strings.ContainsAny(req.Name, ":/ \\*?\"<>|") {
-		return fmt.Errorf("remote name cannot contain spaces or special characters (: / \\ * ? < > |)")
+	if strings.HasPrefix(req.Name, "-") {
+		return nil, fmt.Errorf("remote name cannot start with '-'")
+	}
+	if strings.ContainsAny(req.Name, ":/ \\*?\"<>|\n\r\x00") {
+		return nil, fmt.Errorf("remote name cannot contain spaces or special characters (: / \\ * ? < > |)")
 	}
 	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
 	if req.Type == "" {
-		return fmt.Errorf("remote type is required")
+		return nil, fmt.Errorf("remote type is required")
 	}
-
-	if m.mockMode {
-		summary := req.DetailsSummary()
-		for i, r := range m.remotes {
-			if r.Name == req.Name {
-				m.remotes[i] = Remote{Name: req.Name, Type: req.Type, Details: summary}
-				return nil
-			}
-		}
-		m.remotes = append(m.remotes, Remote{Name: req.Name, Type: req.Type, Details: summary})
-		return nil
+	if strings.HasPrefix(req.Type, "-") || strings.ContainsAny(req.Type, " \t\n\r\x00") {
+		return nil, fmt.Errorf("invalid remote type '%s'", req.Type)
 	}
 
 	args := []string{"config", "create", req.Name, req.Type}
-	if m.rcloneConfig != "" {
-		args = append(args, "--config", m.rcloneConfig)
+	if rcloneConfig != "" {
+		args = append(args, "--config", rcloneConfig)
 	}
 
 	switch req.Type {
 	case "sftp":
 		if req.Host == "" {
-			return fmt.Errorf("SFTP host is required (e.g. uXXXXX.your-storagebox.de)")
+			return nil, fmt.Errorf("SFTP host is required (e.g. uXXXXX.your-storagebox.de)")
 		}
 		port := req.Port
 		if port <= 0 {
@@ -509,14 +506,15 @@ func (m *Manager) createRemoteLocked(req CreateRemoteRequest) error {
 		args = append(args, "known_hosts_file=none")
 	case "crypt":
 		if req.Remote == "" {
-			return fmt.Errorf("underlying remote is required for crypt (e.g. hetzner_storagebox:backup)")
+			return nil, fmt.Errorf("underlying remote is required for crypt (e.g. hetzner_storagebox:backup)")
 		}
 		args = append(args, fmt.Sprintf("remote=%s", req.Remote))
 		if req.Password != "" {
 			args = append(args, fmt.Sprintf("password=%s", req.Password))
 		}
 		if req.Salt != "" {
-			args = append(args, fmt.Sprintf("salt=%s", req.Salt))
+			// In rclone crypt remotes, the salt parameter is 'password2' (NOT 'salt').
+			args = append(args, fmt.Sprintf("password2=%s", req.Salt))
 		}
 		fnEnc := strings.ToLower(strings.TrimSpace(req.FilenameEncryption))
 		if fnEnc == "off" {
@@ -528,7 +526,7 @@ func (m *Manager) createRemoteLocked(req CreateRemoteRequest) error {
 		}
 	case "webdav":
 		if req.URL == "" {
-			return fmt.Errorf("WebDAV URL is required")
+			return nil, fmt.Errorf("WebDAV URL is required")
 		}
 		args = append(args, fmt.Sprintf("url=%s", req.URL))
 		if req.User != "" {
@@ -563,13 +561,52 @@ func (m *Manager) createRemoteLocked(req CreateRemoteRequest) error {
 		}
 	}
 
-	for k, v := range req.Extra {
-		if k != "" && v != "" {
-			args = append(args, fmt.Sprintf("%s=%s", k, v))
+	var extraKeys []string
+	for k := range req.Extra {
+		extraKeys = append(extraKeys, k)
+	}
+	sort.Strings(extraKeys)
+	for _, k := range extraKeys {
+		v := req.Extra[k]
+		if k == "" || v == "" {
+			continue
 		}
+		if !rcloneExtraKeyRegex.MatchString(k) {
+			return nil, fmt.Errorf("invalid rclone option key '%s'", k)
+		}
+		if strings.ContainsAny(v, "\n\r\x00") {
+			return nil, fmt.Errorf("rclone option value for '%s' contains invalid control characters", k)
+		}
+		args = append(args, fmt.Sprintf("%s=%s", k, v))
+	}
+	return args, nil
+}
+
+func (m *Manager) createRemoteLocked(req CreateRemoteRequest) error {
+	args, err := buildCreateRemoteArgs(req, m.rcloneConfig)
+	if err != nil {
+		return err
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
+
+	if m.mockMode {
+		summary := req.DetailsSummary()
+		for i, r := range m.remotes {
+			if r.Name == req.Name {
+				m.remotes[i] = Remote{Name: req.Name, Type: req.Type, Details: summary}
+				return nil
+			}
+		}
+		m.remotes = append(m.remotes, Remote{Name: req.Name, Type: req.Type, Details: summary})
+		return nil
 	}
 
-	cmd := exec.Command("rclone", args...)
+	rcloneFileMu.Lock()
+	defer rcloneFileMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "rclone", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("rclone config create failed: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -589,6 +626,9 @@ func (m *Manager) deleteRemoteLocked(name string) error {
 	if name == "" {
 		return fmt.Errorf("remote name is required")
 	}
+	if strings.HasPrefix(name, "-") {
+		return fmt.Errorf("invalid remote name '%s'", name)
+	}
 
 	if m.mockMode {
 		var filtered []Remote
@@ -601,12 +641,16 @@ func (m *Manager) deleteRemoteLocked(name string) error {
 		return nil
 	}
 
+	rcloneFileMu.Lock()
+	defer rcloneFileMu.Unlock()
 	args := []string{"config", "delete", name}
 	if m.rcloneConfig != "" {
 		args = append(args, "--config", m.rcloneConfig)
 	}
 
-	cmd := exec.Command("rclone", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "rclone", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("rclone config delete failed: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -715,16 +759,6 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 		job.Status = StatusIdle
 	}
 
-	if job.SourcePath != "" {
-		rel := strings.TrimPrefix(job.SourcePath, "/mnt/")
-		rel = strings.TrimPrefix(rel, "/")
-		cleanRemote := strings.Trim(job.RemotePath, "/")
-		if rel != "" && (cleanRemote == "" || cleanRemote == "backup" || cleanRemote == "Backup" || strings.HasPrefix(rel, cleanRemote+"/")) {
-			job.RemotePath = "/backup/" + rel
-			m.saveJobsConfig()
-		}
-	}
-
 	target := job.GetTarget()
 	if target == "" {
 		target = job.RemoteTarget
@@ -734,7 +768,11 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 		return fmt.Errorf("No valid cloud destination configured (missing remote prefix with colon, e.g. hetzner:backup). Please select a Cloud Credential.")
 	}
 
-	if job.EncryptionEnabled && job.EncryptionPassword != "" {
+	if job.EncryptionEnabled {
+		if job.EncryptionPassword == "" {
+			m.mu.Unlock()
+			return fmt.Errorf("encryption is enabled for job '%s' but no encryption password is set", job.Name)
+		}
 		cryptName := fmt.Sprintf("cs_crypt_%s", job.ID)
 		underlying := ""
 		if job.RemoteCredential != "" {
@@ -747,36 +785,43 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			if fnEnc == "" {
 				fnEnc = "standard"
 			}
-			_ = m.createRemoteLocked(CreateRemoteRequest{
+			if err := m.createRemoteLocked(CreateRemoteRequest{
 				Name:               cryptName,
 				Type:               "crypt",
 				Remote:             underlying,
 				Password:           job.EncryptionPassword,
 				Salt:               job.EncryptionSalt,
 				FilenameEncryption: fnEnc,
-			})
+			}); err != nil {
+				m.mu.Unlock()
+				return fmt.Errorf("failed to configure encrypted remote: %w", err)
+			}
 		}
 	}
 
+	effectiveDryRun := !forceRestorePull && (dryRun || job.DryRun)
 	ctx, cancel := context.WithCancel(context.Background())
-	m.running[jobID] = &runningTask{cancel: cancel}
+	rt := &runningTask{cancel: cancel}
+	m.running[jobID] = rt
 
 	job.Status = StatusRunning
 	if forceRestorePull {
 		job.LastMessage = "Restore from cloud in progress..."
-	} else if dryRun {
+	} else if effectiveDryRun {
 		job.LastMessage = "Dry run in progress..."
 	} else {
 		job.LastMessage = "Sync in progress..."
 	}
 	jobSnap := *job
 	m.mu.Unlock()
-	m.notifyJobEvent(jobID, jobSnap.Name, string(StatusRunning), job.LastMessage)
+	m.notifyJobEvent(jobID, jobSnap.Name, string(StatusRunning), jobSnap.LastMessage)
 
 	go func() {
 		defer func() {
 			m.mu.Lock()
-			delete(m.running, jobID)
+			if m.running[jobID] == rt {
+				delete(m.running, jobID)
+			}
 			m.mu.Unlock()
 		}()
 
@@ -785,25 +830,34 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			case <-time.After(1 * time.Second):
 			case <-ctx.Done():
 				m.mu.Lock()
-				job.Status = StatusFailed
-				job.LastRun = time.Now()
-				job.LastMessage = "Aborted by user"
-				m.saveJobsConfig()
+				if curJob, ok := m.jobs[jobID]; ok && m.running[jobID] == rt {
+					curJob.Status = StatusFailed
+					curJob.LastRun = time.Now()
+					curJob.LastMessage = "Aborted by user"
+					m.saveJobsConfig()
+					m.mu.Unlock()
+					m.notifyJobEvent(jobID, jobSnap.Name, string(StatusFailed), "Aborted by user")
+					return
+				}
 				m.mu.Unlock()
-				m.notifyJobEvent(jobID, jobSnap.Name, string(StatusFailed), "Aborted by user")
 				return
 			}
 			m.mu.Lock()
-			job.Status = StatusSuccess
-			job.LastRun = time.Now()
-			if forceRestorePull {
-				job.LastMessage = "Restore completed: files restored from cloud"
-			} else if dryRun {
-				job.LastMessage = "Dry run completed: 0 bytes modified (Trial)"
-			} else {
-				job.LastMessage = "Completed: 324 MB transferred"
+			curJob, ok := m.jobs[jobID]
+			if !ok || m.running[jobID] != rt {
+				m.mu.Unlock()
+				return
 			}
-			lastMsg := job.LastMessage
+			curJob.Status = StatusSuccess
+			curJob.LastRun = time.Now()
+			if forceRestorePull {
+				curJob.LastMessage = "Restore completed: files restored from cloud"
+			} else if effectiveDryRun {
+				curJob.LastMessage = "Dry run completed: 0 bytes modified (Trial)"
+			} else {
+				curJob.LastMessage = "Completed: 324 MB transferred"
+			}
+			lastMsg := curJob.LastMessage
 			m.saveJobsConfig()
 			m.mu.Unlock()
 			m.notifyJobEvent(jobID, jobSnap.Name, string(StatusSuccess), lastMsg)
@@ -830,8 +884,10 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			if info, err2 := os.Stat(candidate); err2 == nil && info.IsDir() {
 				srcPath = candidate
 				m.mu.Lock()
-				job.SourcePath = candidate
-				m.saveJobsConfig()
+				if curJob, ok := m.jobs[jobID]; ok && m.running[jobID] == rt {
+					curJob.SourcePath = candidate
+					m.saveJobsConfig()
+				}
 				m.mu.Unlock()
 			} else if !strings.HasPrefix(srcPath, "/mnt/") && runtime.GOOS == "linux" {
 				srcPath = candidate
@@ -859,7 +915,7 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			"--retries", "3",
 			"--low-level-retries", "10",
 		)
-		if dryRun || jobSnap.DryRun {
+		if effectiveDryRun {
 			args = append(args, "--dry-run")
 		}
 		if jobSnap.BandwidthLimit != "" && jobSnap.BandwidthLimit != "0" {
@@ -868,35 +924,35 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 		args = append(args, "--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE")
 
 		cmd := exec.CommandContext(ctx, "rclone", args...)
+		outStr, stalledReason, err := m.executeRcloneCmdWithTask(ctx, cancel, jobID, job, rt, cmd, forceRestorePull)
+
 		m.mu.Lock()
-		if rt, ok := m.running[jobID]; ok {
-			rt.cmd = cmd
+		curJob, ok := m.jobs[jobID]
+		if !ok || m.running[jobID] != rt {
+			// Job was deleted or superseded by AbortJob + fresh restart; do not clobber new run state.
+			m.mu.Unlock()
+			return
 		}
-		m.mu.Unlock()
-
-		outStr, stalledReason, err := m.executeRcloneCmd(ctx, cancel, jobID, job, cmd, forceRestorePull)
-
-		m.mu.Lock()
-		job.LastRun = time.Now()
+		curJob.LastRun = time.Now()
 		if stalledReason != "" {
-			job.Status = StatusFailed
-			job.LastMessage = "Error: " + stalledReason
+			curJob.Status = StatusFailed
+			curJob.LastMessage = "Error: " + stalledReason
 		} else if ctx.Err() == context.Canceled {
-			job.Status = StatusFailed
-			job.LastMessage = "Aborted by user"
+			curJob.Status = StatusFailed
+			curJob.LastMessage = "Aborted by user"
 		} else if err != nil {
-			job.Status = StatusFailed
-			job.LastMessage = summarizeRcloneErrorOutput(err, outStr)
+			curJob.Status = StatusFailed
+			curJob.LastMessage = summarizeRcloneErrorOutput(err, outStr)
 		} else {
-			job.Status = StatusSuccess
-			msg := summarizeRcloneSuccessOutput(outStr, dryRun)
+			curJob.Status = StatusSuccess
+			msg := summarizeRcloneSuccessOutput(outStr, effectiveDryRun)
 			if forceRestorePull {
 				msg = strings.Replace(msg, "Completed", "Restore completed", 1)
 			}
-			job.LastMessage = msg
+			curJob.LastMessage = msg
 		}
-		lastMsg := job.LastMessage
-		lastStatus := job.Status
+		lastMsg := curJob.LastMessage
+		lastStatus := curJob.Status
 		m.saveJobsConfig()
 		m.mu.Unlock()
 
@@ -916,6 +972,10 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 // io.MultiReader(stdout, stderr) 64 KB pipe buffer deadlock), streams live rclone stats
 // updates into job.LastMessage, and terminates stalled transfers via an inactivity watchdog.
 func (m *Manager) executeRcloneCmd(ctx context.Context, cancel context.CancelFunc, jobID string, job *SyncJob, cmd *exec.Cmd, forceRestorePull bool) (string, string, error) {
+	return m.executeRcloneCmdWithTask(ctx, cancel, jobID, job, nil, cmd, forceRestorePull)
+}
+
+func (m *Manager) executeRcloneCmdWithTask(ctx context.Context, cancel context.CancelFunc, jobID string, job *SyncJob, rt *runningTask, cmd *exec.Cmd, forceRestorePull bool) (string, string, error) {
 	stdout, errOut := cmd.StdoutPipe()
 	if errOut != nil {
 		out, err := cmd.CombinedOutput()
@@ -927,6 +987,14 @@ func (m *Manager) executeRcloneCmd(ctx context.Context, cancel context.CancelFun
 
 	if err := cmd.Start(); err != nil {
 		return "", "", fmt.Errorf("failed to start rclone: %w", err)
+	}
+	if rt != nil {
+		// Publish started cmd only after cmd.Start() sets cmd.Process to avoid racing with AbortJob.
+		m.mu.Lock()
+		if m.running[jobID] == rt {
+			rt.cmd = cmd
+		}
+		m.mu.Unlock()
 	}
 
 	var outputBuf bytes.Buffer
@@ -1167,21 +1235,11 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 		}
 	}
 
-	if job.SourcePath != "" {
-		rel := strings.TrimPrefix(job.SourcePath, "/mnt/")
-		rel = strings.TrimPrefix(rel, "/")
-		if rel != "" {
-			cleanRemote := strings.Trim(job.RemotePath, "/")
-			if cleanRemote == "" || cleanRemote == "backup" || cleanRemote == "Backup" {
-				job.RemotePath = "/backup/" + rel
-			}
-		}
-	}
 	if job.RemotePath != "" && !strings.HasPrefix(job.RemotePath, "/") {
 		job.RemotePath = "/" + job.RemotePath
 	}
 
-	if job.RemoteTarget == "" && job.RemoteCredential != "" {
+	if job.RemoteCredential != "" {
 		sub := strings.TrimPrefix(job.RemotePath, "/")
 		job.RemoteTarget = fmt.Sprintf("%s:%s", job.RemoteCredential, sub)
 	}
@@ -1200,11 +1258,12 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 		if job.RemoteCredential == "" && existing.RemoteCredential != "" {
 			job.RemoteCredential = existing.RemoteCredential
 		}
-		if job.RemotePath == "" && existing.RemotePath != "" {
-			job.RemotePath = existing.RemotePath
-		}
 		if job.RemoteTarget == "" && existing.RemoteTarget != "" {
 			job.RemoteTarget = existing.RemoteTarget
+		}
+		if job.RemoteCredential != "" {
+			sub := strings.TrimPrefix(job.RemotePath, "/")
+			job.RemoteTarget = fmt.Sprintf("%s:%s", job.RemoteCredential, sub)
 		}
 		if job.LastRun.IsZero() && !existing.LastRun.IsZero() {
 			job.LastRun = existing.LastRun
@@ -1240,6 +1299,9 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 	// Manage task-level crypt remote
 	cryptName := fmt.Sprintf("cs_crypt_%s", job.ID)
 	if job.EncryptionEnabled {
+		if job.EncryptionPassword == "" {
+			return fmt.Errorf("encryption password is required when encryption is enabled")
+		}
 		if job.FilenameEncryption == "" {
 			job.FilenameEncryption = "standard"
 		}
@@ -1250,14 +1312,16 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 			underlying = job.RemoteTarget
 		}
 		if underlying != "" {
-			_ = m.createRemoteLocked(CreateRemoteRequest{
+			if err := m.createRemoteLocked(CreateRemoteRequest{
 				Name:               cryptName,
 				Type:               "crypt",
 				Remote:             underlying,
 				Password:           job.EncryptionPassword,
 				Salt:               job.EncryptionSalt,
 				FilenameEncryption: job.FilenameEncryption,
-			})
+			}); err != nil {
+				return fmt.Errorf("failed to create encrypted rclone remote: %w", err)
+			}
 		}
 	} else {
 		_ = m.deleteRemoteLocked(cryptName)
@@ -1272,6 +1336,16 @@ func (m *Manager) DeleteJob(jobID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if rt, ok := m.running[jobID]; ok {
+		if rt.cancel != nil {
+			rt.cancel()
+		}
+		if rt.cmd != nil && rt.cmd.Process != nil {
+			_ = rt.cmd.Process.Kill()
+		}
+		delete(m.running, jobID)
+	}
+
 	delete(m.jobs, jobID)
 	_ = m.deleteRemoteLocked(fmt.Sprintf("cs_crypt_%s", jobID))
 	m.saveJobsConfig()
@@ -1282,11 +1356,7 @@ func sameCronMinute(a, b time.Time) bool {
 	if a.IsZero() || b.IsZero() {
 		return false
 	}
-	return a.Year() == b.Year() &&
-		a.Month() == b.Month() &&
-		a.Day() == b.Day() &&
-		a.Hour() == b.Hour() &&
-		a.Minute() == b.Minute()
+	return a.In(b.Location()).Truncate(time.Minute).Equal(b.Truncate(time.Minute))
 }
 
 func (m *Manager) startScheduler() {
@@ -1328,7 +1398,10 @@ func (m *Manager) saveJobsConfig() {
 	}
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err == nil {
-		_ = os.WriteFile(m.configPath, data, 0600)
+		tmpPath := m.configPath + ".tmp"
+		if err := os.WriteFile(tmpPath, data, 0600); err == nil {
+			_ = os.Rename(tmpPath, m.configPath)
+		}
 	}
 }
 
@@ -1359,12 +1432,10 @@ func (m *Manager) loadJobsConfig() {
 					changed = true
 				}
 			}
-			if j.SourcePath != "" {
-				rel := strings.TrimPrefix(j.SourcePath, "/mnt/")
-				rel = strings.TrimPrefix(rel, "/")
-				cleanRemote := strings.Trim(j.RemotePath, "/")
-				if rel != "" && (cleanRemote == "" || cleanRemote == "backup" || cleanRemote == "Backup" || strings.HasPrefix(rel, cleanRemote+"/")) {
-					j.RemotePath = "/backup/" + rel
+			if j.RemoteCredential != "" {
+				expectedTarget := fmt.Sprintf("%s:%s", j.RemoteCredential, strings.TrimPrefix(j.RemotePath, "/"))
+				if j.RemoteTarget != expectedTarget {
+					j.RemoteTarget = expectedTarget
 					changed = true
 				}
 			}
@@ -1453,6 +1524,9 @@ func summarizeRcloneErrorOutput(err error, raw string) string {
 // ensureSftpKnownHostsInConfigFile ensures all existing [remote] sections with 'type = sftp' in rclone.conf
 // include 'known_hosts_file = none' (unless already configured) so rclone does not emit SFTP host-key NOTICE warnings.
 func ensureSftpKnownHostsInConfigFile(path string) {
+	rcloneFileMu.Lock()
+	defer rcloneFileMu.Unlock()
+
 	if path == "" {
 		path = "/root/.config/rclone/rclone.conf"
 	}
@@ -1505,8 +1579,17 @@ func ensureSftpKnownHostsInConfigFile(path string) {
 	flushSection()
 
 	if modified {
-		_ = os.WriteFile(path, []byte(strings.Join(out, "\n")), 0600)
+		tmpPath := path + ".tmp"
+		if err := os.WriteFile(tmpPath, []byte(strings.Join(out, "\n")), 0600); err == nil {
+			_ = os.Rename(tmpPath, path)
+		}
 	}
+}
+
+func runCmdTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 // FixPermissionsPath repairs file ownership and group permissions for restored files and shares.
@@ -1529,7 +1612,7 @@ func FixPermissionsPath(targetPath string) error {
 	// 1. Detect if targetPath or any parent has an existing non-root owner
 	primaryOwner := ""
 	for p := cleanPath; p != "" && p != "/" && p != "/mnt"; p = filepath.Dir(p) {
-		out, err := exec.Command("stat", "-c", "%u %U", p).Output()
+		out, err := runCmdTimeout(5*time.Second, "stat", "-c", "%u %U", p)
 		if err == nil {
 			parts := strings.Fields(strings.TrimSpace(string(out)))
 			if len(parts) >= 2 {
@@ -1543,7 +1626,7 @@ func FixPermissionsPath(targetPath string) error {
 		}
 	}
 
-	// 2. If no non-root owner found, check /etc/samba/smb.conf for the share's valid users
+	// 2. If no non-root owner found, check Samba share configs (/etc/samba/nas-shares.conf, conf.d/*.conf, smb.conf)
 	if primaryOwner == "" {
 		primaryOwner = findShareUserForPath(cleanPath)
 	}
@@ -1555,32 +1638,31 @@ func FixPermissionsPath(targetPath string) error {
 
 	// 4. Apply ownership: primaryOwner:nasusers if found, else root:nasusers
 	if primaryOwner != "" {
-		_ = exec.Command("chown", "-R", primaryOwner+":nasusers", cleanPath).Run()
+		_, _ = runCmdTimeout(30*time.Second, "chown", "-R", primaryOwner+":nasusers", cleanPath)
 	} else {
-		_ = exec.Command("chgrp", "-R", "nasusers", cleanPath).Run()
+		_, _ = runCmdTimeout(30*time.Second, "chgrp", "-R", "nasusers", cleanPath)
 	}
 
 	// 4.5 Lift restrictive ZFS ACLs on the underlying dataset (not the entire pool) if applicable
 	if strings.HasPrefix(filepath.ToSlash(cleanPath), "/mnt/") {
 		if dsName := resolveZfsDatasetForPath(cleanPath); dsName != "" {
-			_ = exec.Command("zfs", "set", "acltype=posix", dsName).Run()
-			_ = exec.Command("zfs", "set", "aclmode=discard", dsName).Run()
-			_ = exec.Command("zfs", "set", "aclinherit=passthrough", dsName).Run()
+			_, _ = runCmdTimeout(5*time.Second, "zfs", "set", "acltype=posix", dsName)
+			_, _ = runCmdTimeout(5*time.Second, "zfs", "set", "aclmode=discard", dsName)
+			_, _ = runCmdTimeout(5*time.Second, "zfs", "set", "aclinherit=passthrough", dsName)
 		}
 	}
 
-	// 5. Ensure full read/write for user, group nasusers, AND all clients (a+rwX), plus setgid bit on directories (2777)
-	// This prevents "Permission denied by Unix User\root" across both SMB and NFS mounts (Proxmox, Linux, Windows NFS).
-	_ = exec.Command("chmod", "-R", "a+rwX", cleanPath).Run()
-	_ = exec.Command("find", cleanPath, "-type", "d", "-exec", "chmod", "2777", "{}", "+").Run()
+	// 5. Ensure group-writable permissions (ug+rwX,o-w) and setgid bit on directories (2775)
+	_, _ = runCmdTimeout(30*time.Second, "chmod", "-R", "ug+rwX,o-w", cleanPath)
+	_, _ = runCmdTimeout(30*time.Second, "find", cleanPath, "-type", "d", "-exec", "chmod", "2775", "{}", "+")
 
 	// 5.5 Restore mandatory 0700 permissions and ownership on any PostgreSQL data directories
 	RestorePostgresDataDirs(pgDirs)
 
 	// 6. Touch directory and notify both Samba and NFS kernel server so clients immediately invalidate directory caches
-	_ = exec.Command("touch", cleanPath).Run()
-	_ = exec.Command("exportfs", "-ra").Run()
-	_ = exec.Command("smbcontrol", "all", "reload-config").Run()
+	_, _ = runCmdTimeout(5*time.Second, "touch", cleanPath)
+	_, _ = runCmdTimeout(10*time.Second, "exportfs", "-ra")
+	_, _ = runCmdTimeout(5*time.Second, "smbcontrol", "all", "reload-config")
 
 	return nil
 }
@@ -1691,50 +1773,69 @@ func resolveZfsDatasetForPath(targetPath string) string {
 }
 
 func findShareUserForPath(targetPath string) string {
-	data, err := os.ReadFile("/etc/samba/smb.conf")
-	if err != nil {
-		return ""
+	var files []string
+	files = append(files, "/etc/samba/nas-shares.conf")
+	if confMatches, err := filepath.Glob("/etc/samba/conf.d/*.conf"); err == nil {
+		sort.Strings(confMatches)
+		files = append(files, confMatches...)
 	}
+	files = append(files, "/etc/samba/smb.conf")
+	return findShareUserInConfigs(targetPath, files)
+}
 
-	var currentPath string
-	var currentUsers []string
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			if currentPath != "" && (currentPath == targetPath || strings.HasPrefix(targetPath, currentPath+"/")) {
+func findShareUserInConfigs(targetPath string, files []string) string {
+	cleanTarget := filepath.ToSlash(filepath.Clean(targetPath))
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var currentPath string
+		var currentUsers []string
+		checkMatch := func() string {
+			if currentPath != "" && (currentPath == cleanTarget || strings.HasPrefix(cleanTarget, currentPath+"/")) {
 				for _, u := range currentUsers {
-					if u != "" && !strings.HasPrefix(u, "@") && u != "root" {
+					if u != "" && !strings.HasPrefix(u, "@") && u != "root" && u != "nobody" {
 						return u
 					}
 				}
 			}
-			currentPath = ""
-			currentUsers = nil
-			continue
+			return ""
 		}
 
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) == 2 {
-			k := strings.ToLower(strings.TrimSpace(parts[0]))
-			v := strings.TrimSpace(parts[1])
-			if k == "path" {
-				currentPath = filepath.Clean(v)
-			} else if k == "valid users" || k == "force user" {
-				for _, item := range strings.Fields(v) {
-					cleanItem := strings.Trim(item, ",;")
-					if cleanItem != "" {
-						currentUsers = append(currentUsers, cleanItem)
+		scanner := bufio.NewScanner(bytes.NewReader(data))
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+				continue
+			}
+			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+				if found := checkMatch(); found != "" {
+					return found
+				}
+				currentPath = ""
+				currentUsers = nil
+				continue
+			}
+
+			parts := strings.SplitN(line, "=", 2)
+			if len(parts) == 2 {
+				k := strings.ToLower(strings.TrimSpace(parts[0]))
+				v := strings.TrimSpace(parts[1])
+				if k == "path" {
+					currentPath = filepath.ToSlash(filepath.Clean(v))
+				} else if k == "valid users" || k == "force user" {
+					for _, item := range strings.Fields(v) {
+						cleanItem := strings.Trim(item, ",;")
+						if cleanItem != "" {
+							currentUsers = append(currentUsers, cleanItem)
+						}
 					}
 				}
 			}
 		}
-	}
-	if currentPath != "" && (currentPath == targetPath || strings.HasPrefix(targetPath, currentPath+"/")) {
-		for _, u := range currentUsers {
-			if u != "" && !strings.HasPrefix(u, "@") && u != "root" {
-				return u
-			}
+		if found := checkMatch(); found != "" {
+			return found
 		}
 	}
 	return ""

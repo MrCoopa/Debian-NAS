@@ -74,6 +74,7 @@ type Vdev struct {
 
 type ScrubStatus struct {
 	Active     bool      `json:"active"`
+	Canceled   bool      `json:"canceled,omitempty"`
 	Percentage float64   `json:"percentage"`
 	BytesDone  string    `json:"bytes_done"`
 	TotalBytes string    `json:"total_bytes"`
@@ -138,7 +139,42 @@ type Snapshot struct {
 	DescendantCount int       `json:"descendant_count,omitempty"`
 }
 
+func isNumericGUID(s string) bool {
+	if len(s) < 6 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isZfsGroupName(name string) bool {
+	return strings.HasPrefix(name, "mirror") ||
+		strings.HasPrefix(name, "raidz") ||
+		strings.HasPrefix(name, "draid") ||
+		strings.HasPrefix(name, "replacing-") ||
+		strings.HasPrefix(name, "spare-") ||
+		strings.HasPrefix(name, "indirect-") ||
+		name == "logs" || name == "cache" || name == "special" || name == "spares" || name == "dedup"
+}
+
+func isAuxVdevType(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "cache", "log", "logs", "special", "spare", "spares", "dedup":
+		return true
+	default:
+		return false
+	}
+}
+
 func syncPoolFields(p *Pool) {
+	syncPoolFieldsWithMode(p, false)
+}
+
+func syncPoolFieldsWithMode(p *Pool, synthesizeHealth bool) {
 	if p == nil {
 		return
 	}
@@ -160,8 +196,8 @@ func syncPoolFields(p *Pool) {
 	hasRaidz1 := false
 	hasRaidz2 := false
 	hasRaidz3 := false
-	diskCount := 0
-	offlineCount := 0
+	dataDiskCount := 0
+	offlineDataCount := 0
 
 	for i := range p.Vdevs {
 		v := &p.Vdevs[i]
@@ -173,8 +209,7 @@ func syncPoolFields(p *Pool) {
 		}
 		v.State = v.Health
 
-		isGroup := strings.HasPrefix(v.Name, "mirror") || strings.HasPrefix(v.Name, "raidz") ||
-			v.Name == "logs" || v.Name == "cache" || v.Name == "special" || v.Name == "spares" || v.Name == "dedup"
+		isGroup := isZfsGroupName(v.Name)
 		v.IsDisk = !isGroup
 
 		if isGroup {
@@ -189,12 +224,15 @@ func syncPoolFields(p *Pool) {
 				hasRaidz3 = true
 			}
 		} else {
-			diskCount++
-			if v.Health != "ONLINE" && v.Type != "spare" {
-				offlineCount++
+			isAux := isAuxVdevType(v.Type) || isAuxVdevType(v.Role)
+			if !isAux {
+				dataDiskCount++
+				if v.Health != "ONLINE" {
+					offlineDataCount++
+				}
 			}
 			if v.Role == "" {
-				if v.Type == "log" || v.Type == "cache" || v.Type == "special" || v.Type == "spare" {
+				if isAuxVdevType(v.Type) {
 					v.Role = v.Type
 				} else if currentGroup != "" {
 					v.Role = currentGroup
@@ -204,10 +242,10 @@ func syncPoolFields(p *Pool) {
 					v.Role = "stripe"
 				}
 			}
-			if v.SizeBytes == 0 && p.SizeBytes > 0 {
+			if v.SizeBytes == 0 && p.SizeBytes > 0 && !isAux {
 				v.SizeBytes = p.SizeBytes
 			}
-			if v.Path == "" {
+			if v.Path == "" && !isNumericGUID(v.Name) {
 				v.Path = "/dev/" + v.Name
 			}
 		}
@@ -216,40 +254,50 @@ func syncPoolFields(p *Pool) {
 	if p.Topology == "" {
 		switch {
 		case hasRaidz3:
-			p.Topology = fmt.Sprintf("RAID-Z3 (%d Disks)", diskCount)
+			p.Topology = fmt.Sprintf("RAID-Z3 (%d Disks)", dataDiskCount)
 		case hasRaidz2:
-			p.Topology = fmt.Sprintf("RAID-Z2 (%d Disks)", diskCount)
+			p.Topology = fmt.Sprintf("RAID-Z2 (%d Disks)", dataDiskCount)
 		case hasRaidz1:
-			p.Topology = fmt.Sprintf("RAID-Z1 (%d Disks)", diskCount)
+			p.Topology = fmt.Sprintf("RAID-Z1 (%d Disks)", dataDiskCount)
 		case hasMirror:
-			p.Topology = fmt.Sprintf("MIRROR (%d Disks)", diskCount)
-		case diskCount == 1:
+			p.Topology = fmt.Sprintf("MIRROR (%d Disks)", dataDiskCount)
+		case dataDiskCount == 1:
 			p.Topology = "SINGLE DISK"
 		default:
-			p.Topology = fmt.Sprintf("STRIPE (%d Disks)", diskCount)
+			p.Topology = fmt.Sprintf("STRIPE (%d Disks)", dataDiskCount)
 		}
 	}
 
-	if offlineCount > 0 {
-		if hasMirror || hasRaidz1 || hasRaidz2 || hasRaidz3 {
-			if offlineCount >= diskCount {
-				p.Health = HealthFaulted
+	// Only synthesize pool Health in mock mode or when zpool list did not supply one;
+	// on real Linux systems zpool list's authoritative health (e.g. SUSPENDED, DEGRADED, FAULTED) is preserved.
+	if synthesizeHealth || p.Health == "" {
+		if offlineDataCount > 0 {
+			if hasMirror || hasRaidz1 || hasRaidz2 || hasRaidz3 {
+				if dataDiskCount > 0 && offlineDataCount >= dataDiskCount {
+					p.Health = HealthFaulted
+				} else {
+					p.Health = HealthDegraded
+				}
 			} else {
-				p.Health = HealthDegraded
+				p.Health = HealthFaulted
 			}
-		} else {
-			p.Health = HealthFaulted
+		} else if p.Health == "" || p.Health == HealthDegraded || p.Health == HealthOffline {
+			p.Health = HealthOnline
 		}
-	} else if p.Health == HealthDegraded || p.Health == HealthOffline {
-		p.Health = HealthOnline
 	}
 
 	if p.Scrub.Active {
-		speed := p.Scrub.Speed
-		if speed == "" {
-			speed = "480 MB/s"
+		if p.Scrub.Speed != "" {
+			p.ScrubStatus = fmt.Sprintf("IN PROGRESS (%.1f%% done, %s)", p.Scrub.Percentage, p.Scrub.Speed)
+		} else {
+			p.ScrubStatus = fmt.Sprintf("IN PROGRESS (%.1f%% done)", p.Scrub.Percentage)
 		}
-		p.ScrubStatus = fmt.Sprintf("IN PROGRESS (%.1f%% done, %s)", p.Scrub.Percentage, speed)
+	} else if p.Scrub.Canceled {
+		if !p.Scrub.LastRun.IsZero() {
+			p.ScrubStatus = fmt.Sprintf("CANCELED (%d errors on %s)", p.Scrub.Errors, p.Scrub.LastRun.Format("2006-01-02 15:04"))
+		} else {
+			p.ScrubStatus = fmt.Sprintf("CANCELED (%d errors)", p.Scrub.Errors)
+		}
 	} else if !p.Scrub.LastRun.IsZero() {
 		p.ScrubStatus = fmt.Sprintf("COMPLETED (%d errors on %s)", p.Scrub.Errors, p.Scrub.LastRun.Format("2006-01-02 15:04"))
 	} else {
@@ -300,6 +348,7 @@ type ImportablePool struct {
 
 type Manager struct {
 	mu                 sync.RWMutex
+	taskMu             sync.RWMutex
 	mockMode           bool
 	mockPools          map[string]*Pool
 	mockDS             map[string]*Dataset
@@ -313,8 +362,8 @@ type Manager struct {
 }
 
 func (m *Manager) SetOnTaskEvent(fn func(taskID, dataset, status, message string)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
 	m.onTaskEvent = fn
 }
 
@@ -335,9 +384,9 @@ func NewManager(mockMode bool) *Manager {
 	} else {
 		m.ensurePoolsFailmodeWait()
 	}
-	m.mu.Lock()
+	m.taskMu.Lock()
 	m.initSnapshotTasksLocked()
-	m.mu.Unlock()
+	m.taskMu.Unlock()
 	go m.startSnapshotScheduler()
 	return m
 }
@@ -708,21 +757,36 @@ func stripZfsPartition(name string) string {
 // to the exact vdev path/name registered in the pool on Debian Linux (e.g. "/dev/sda1" or "/dev/disk/by-id/...-part1").
 func (m *Manager) resolvePoolMember(pool, dev string) string {
 	dev = strings.TrimSpace(dev)
+	if isNumericGUID(dev) {
+		return dev
+	}
 	devBase := stripZfsPartition(filepath.Base(dev))
+	devResolved := ""
+	devResolvedBase := ""
+	if strings.HasPrefix(dev, "/") {
+		if r, err := filepath.EvalSymlinks(dev); err == nil && r != "" {
+			devResolved = r
+			devResolvedBase = stripZfsPartition(filepath.Base(r))
+		}
+	}
 	vdevs, _ := m.scanPoolStatus(pool)
 	for _, v := range vdevs {
 		if !v.IsDisk {
 			continue
 		}
-		if v.Path == dev || v.Name == dev || filepath.Base(v.Path) == dev {
+		if v.Name == dev || (v.Path != "" && (v.Path == dev || filepath.Base(v.Path) == dev)) {
 			if v.Path != "" {
 				return v.Path
 			}
 			return v.Name
 		}
-		vBase := stripZfsPartition(filepath.Base(v.Path))
+		vBase := ""
+		if v.Path != "" {
+			vBase = stripZfsPartition(filepath.Base(v.Path))
+		}
 		vNameStripped := stripZfsPartition(v.Name)
-		if vBase == devBase || vNameStripped == devBase {
+		if (vBase != "" && (vBase == devBase || (devResolvedBase != "" && vBase == devResolvedBase))) ||
+			vNameStripped == devBase || (devResolvedBase != "" && vNameStripped == devResolvedBase) {
 			if v.Path != "" {
 				return v.Path
 			}
@@ -731,7 +795,7 @@ func (m *Manager) resolvePoolMember(pool, dev string) string {
 		if v.Path != "" {
 			if resolved, err := filepath.EvalSymlinks(v.Path); err == nil {
 				resBase := stripZfsPartition(filepath.Base(resolved))
-				if resolved == dev || resBase == devBase {
+				if resolved == dev || resBase == devBase || (devResolved != "" && (resolved == devResolved || resBase == devResolvedBase)) {
 					return v.Path
 				}
 			}
@@ -796,13 +860,12 @@ func BuildDiskPoolMap(pools []*Pool) (map[string]string, map[string]string) {
 
 // ListPools retrieves all pools and their health
 func (m *Manager) ListPools() ([]*Pool, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		var list []*Pool
 		for _, p := range m.mockPools {
-			syncPoolFields(p)
+			syncPoolFieldsWithMode(p, true)
 			list = append(list, p)
 		}
 		sort.Slice(list, func(i, j int) bool {
@@ -937,6 +1000,7 @@ func parseZpoolStatus(r io.Reader, poolName string) ([]Vdev, ScrubStatus) {
 	inScan := false
 	inConfig := false
 	currentGroup := ""
+	auxClass := ""
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -994,32 +1058,39 @@ func parseZpoolStatus(r io.Reader, poolName string) ([]Vdev, ScrubStatus) {
 				devType := "disk"
 				devPath := ""
 				isDisk := true
-				if strings.HasPrefix(name, "mirror") {
+				if name == "logs" || name == "spares" || name == "cache" || name == "special" || name == "dedup" {
+					devType = name
+					auxClass = name
+					currentGroup = name
+					isDisk = false
+				} else if strings.HasPrefix(name, "mirror") {
 					devType = "mirror"
 					currentGroup = name
 					isDisk = false
-				} else if strings.HasPrefix(name, "raidz") {
+				} else if strings.HasPrefix(name, "raidz") || strings.HasPrefix(name, "draid") {
 					devType = name
 					currentGroup = name
 					isDisk = false
-				} else if name == "logs" || name == "spares" || name == "cache" || name == "special" || name == "dedup" {
+				} else if strings.HasPrefix(name, "replacing-") || strings.HasPrefix(name, "spare-") || strings.HasPrefix(name, "indirect-") {
 					devType = name
-					currentGroup = name
 					isDisk = false
 				} else {
 					if strings.HasPrefix(name, "/") {
 						devPath = name
-					} else {
+					} else if !isNumericGUID(name) {
 						devPath = "/dev/" + name
 					}
-					if currentGroup == "logs" {
+					switch auxClass {
+					case "logs":
 						devType = "log"
-					} else if currentGroup == "cache" {
+					case "cache":
 						devType = "cache"
-					} else if currentGroup == "special" {
+					case "special":
 						devType = "special"
-					} else if currentGroup == "spares" {
+					case "spares":
 						devType = "spare"
+					case "dedup":
+						devType = "dedup"
 					}
 				}
 
@@ -1029,7 +1100,9 @@ func parseZpoolStatus(r io.Reader, poolName string) ([]Vdev, ScrubStatus) {
 				}
 
 				role := currentGroup
-				if role == "" && isDisk {
+				if auxClass != "" && isDisk {
+					role = devType
+				} else if role == "" && isDisk {
 					role = "stripe"
 				}
 
@@ -1055,13 +1128,20 @@ func parseScanLine(text string, scrub *ScrubStatus) {
 	lower := strings.ToLower(text)
 	if strings.Contains(lower, "scrub in progress") || strings.Contains(lower, "resilver in progress") {
 		scrub.Active = true
+		scrub.Canceled = false
 	}
 	if strings.Contains(lower, "scrub repaired") || strings.Contains(lower, "resilver repaired") {
 		scrub.Active = false
+		scrub.Canceled = false
 		scrub.Percentage = 100.0
 	}
-	if strings.Contains(lower, "scrub canceled") || strings.Contains(lower, "none requested") {
+	if strings.Contains(lower, "scrub canceled") {
 		scrub.Active = false
+		scrub.Canceled = true
+	}
+	if strings.Contains(lower, "none requested") {
+		scrub.Active = false
+		scrub.Canceled = false
 	}
 
 	// Parse errors: e.g. "with 0 errors" or "with 2 errors"
@@ -1071,6 +1151,34 @@ func parseScanLine(text string, scrub *ScrubStatus) {
 			errStr := strings.TrimSpace(rest[:idxErr])
 			if e, err := strconv.ParseUint(errStr, 10, 64); err == nil {
 				scrub.Errors = e
+			}
+		}
+	}
+
+	// Parse speed: e.g. "issued at 238M/s" or "scanned at 1.38G/s"
+	for _, marker := range []string{"issued at ", "scanned at "} {
+		if idx := strings.Index(lower, marker); idx != -1 {
+			rest := strings.TrimSpace(text[idx+len(marker):])
+			fields := strings.Fields(rest)
+			if len(fields) > 0 {
+				spd := strings.TrimRight(fields[0], ",;")
+				if strings.Contains(spd, "/s") {
+					scrub.Speed = spd
+					break
+				}
+			}
+		}
+	}
+
+	// Parse ETA: e.g. "00:05:32 to go"
+	if idxToGo := strings.Index(lower, " to go"); idxToGo != -1 {
+		prefix := strings.TrimSpace(text[:idxToGo])
+		if commaIdx := strings.LastIndex(prefix, ","); commaIdx != -1 {
+			scrub.TimeLeft = strings.TrimSpace(prefix[commaIdx+1:])
+		} else {
+			parts := strings.Fields(prefix)
+			if len(parts) > 0 {
+				scrub.TimeLeft = parts[len(parts)-1]
 			}
 		}
 	}
@@ -1097,7 +1205,7 @@ func parseScanLine(text string, scrub *ScrubStatus) {
 			"2006-01-02 15:04:05",
 		}
 		for _, f := range formats {
-			if t, err := time.Parse(f, dateStr); err == nil {
+			if t, err := time.ParseInLocation(f, dateStr, time.Local); err == nil {
 				scrub.LastRun = t
 				break
 			}
@@ -1107,10 +1215,9 @@ func parseScanLine(text string, scrub *ScrubStatus) {
 
 // ListDatasets returns all datasets
 func (m *Manager) ListDatasets() ([]*Dataset, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		var list []*Dataset
 		for _, d := range m.mockDS {
 			syncDatasetFields(d)
@@ -1124,10 +1231,10 @@ func (m *Manager) ListDatasets() ([]*Dataset, error) {
 
 	snapCounts := m.getSnapshotCounts()
 
-	out, err := runCommand(fastZfsTimeout, "zfs", "list", "-H", "-p", "-o", "name,used,avail,mountpoint,compression,atime,recordsize,quota,readonly,type,volsize")
+	out, err := runCommand(fastZfsTimeout, "zfs", "list", "-t", "filesystem,volume", "-H", "-p", "-o", "name,used,avail,mountpoint,compression,atime,recordsize,quota,readonly,type,volsize")
 	if err != nil {
 		// Fallback to basic columns
-		out, err = runCommand(fastZfsTimeout, "zfs", "list", "-H", "-p", "-o", "name,used,avail,mountpoint,compression,atime,recordsize")
+		out, err = runCommand(fastZfsTimeout, "zfs", "list", "-t", "filesystem,volume", "-H", "-p", "-o", "name,used,avail,mountpoint,compression,atime,recordsize")
 		if err != nil {
 			outStr := strings.TrimSpace(string(out))
 			if strings.Contains(outStr, "no datasets available") || strings.Contains(outStr, "no pools available") || outStr == "" {
@@ -1364,9 +1471,6 @@ func (m *Manager) CreateDataset(name string, compression, recordsize string) err
 
 // DestroyDataset deletes a dataset and its child datasets/snapshots
 func (m *Manager) DestroyDataset(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	name = strings.TrimSpace(name)
 	if err := validate.DatasetName(name); err != nil {
 		return fmt.Errorf("invalid dataset name: %w", err)
@@ -1376,6 +1480,8 @@ func (m *Manager) DestroyDataset(name string) error {
 	}
 
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		for k := range m.mockDS {
 			if k == name || strings.HasPrefix(k, name+"/") {
 				delete(m.mockDS, k)
@@ -1393,9 +1499,12 @@ func (m *Manager) DestroyDataset(name string) error {
 
 	out, err := runCommand(defaultZfsTimeout, "zfs", "destroy", "-r", name)
 	if err != nil {
-		// Force-unmount deepest-first and terminate busy /mnt/ handles (e.g., smbd) before retrying destroy.
+		// Unexport NFS, close SMB shares, force-unmount deepest-first and terminate busy storage handles before retrying.
 		m.releaseMountsForTarget(name, true)
 		out, err = runCommand(defaultZfsTimeout, "zfs", "destroy", "-r", "-f", name)
+		if err != nil {
+			_, _ = runCommand(fastZfsTimeout, "exportfs", "-ra")
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("zfs destroy failed: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -1468,8 +1577,10 @@ func (m *Manager) listSnapshotsLocked() ([]*Snapshot, error) {
 		}
 		parts := strings.Split(f[0], "@")
 		datasetName := parts[0]
-		createdEpoch, _ := strconv.ParseInt(f[3], 10, 64)
-		created := time.Unix(createdEpoch, 0)
+		var created time.Time
+		if createdEpoch, parseErr := strconv.ParseInt(f[3], 10, 64); parseErr == nil && createdEpoch > 0 {
+			created = time.Unix(createdEpoch, 0)
+		}
 
 		var usedBytes, referBytes uint64
 		fmt.Sscanf(f[1], "%d", &usedBytes)
@@ -1494,8 +1605,11 @@ func (m *Manager) listSnapshotsLocked() ([]*Snapshot, error) {
 
 // ListSnapshots returns all snapshots
 func (m *Manager) ListSnapshots() ([]*Snapshot, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	if m.mockMode {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return m.listSnapshotsLocked()
+	}
 	return m.listSnapshotsLocked()
 }
 
@@ -1506,9 +1620,6 @@ func (m *Manager) CreateSnapshot(dataset, snapName string) error {
 
 // CreateSnapshotRecursive creates a manual snapshot, optionally recursively (-r) across all child datasets.
 func (m *Manager) CreateSnapshotRecursive(dataset, snapName string, recursive bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	dataset = strings.TrimSpace(dataset)
 	snapName = strings.TrimSpace(snapName)
 	if err := validate.SnapshotName(dataset, snapName); err != nil {
@@ -1517,6 +1628,8 @@ func (m *Manager) CreateSnapshotRecursive(dataset, snapName string, recursive bo
 
 	fullName := fmt.Sprintf("%s@%s", dataset, snapName)
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		targetDS, exists := m.mockDS[dataset]
 		if !exists {
 			return fmt.Errorf("dataset '%s' does not exist", dataset)
@@ -1681,9 +1794,6 @@ func buildRollbackPlan(dsName, snapTag string, childFilesystems []string, allSna
 // ensures target and child filesystems remain mounted afterwards, and returns rolled-back snapshots plus
 // any child filesystems that were not rolled back.
 func (m *Manager) RollbackSnapshotWithOptions(snapshot string, recursive bool) ([]string, []string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	snapshot = strings.TrimSpace(snapshot)
 	parts := strings.Split(snapshot, "@")
 	if len(parts) != 2 {
@@ -1694,11 +1804,40 @@ func (m *Manager) RollbackSnapshotWithOptions(snapshot string, recursive bool) (
 		return nil, nil, fmt.Errorf("invalid snapshot name: %w", err)
 	}
 
-	snaps, _ := m.listSnapshotsLocked()
-	var childFilesystems []string
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		snaps, err := m.listSnapshotsLocked()
+		if err != nil {
+			return nil, nil, fmt.Errorf("could not list snapshots for rollback: %w", err)
+		}
+		var childFilesystems []string
 		for name, ds := range m.mockDS {
 			if ds != nil && ds.Type != "volume" && strings.HasPrefix(name, dsName+"/") {
+				childFilesystems = append(childFilesystems, name)
+			}
+		}
+		targets, skippedChildren := buildRollbackPlan(dsName, snapTag, childFilesystems, snaps, recursive)
+		var rolledBack []string
+		for _, targetSnap := range targets {
+			if err := m.rollbackMockSnapshotLocked(targetSnap); err != nil {
+				return rolledBack, skippedChildren, err
+			}
+			rolledBack = append(rolledBack, targetSnap)
+		}
+		return rolledBack, skippedChildren, nil
+	}
+
+	snaps, snapErr := m.listSnapshotsLocked()
+	if snapErr != nil && recursive {
+		return nil, nil, fmt.Errorf("could not list snapshots for recursive rollback: %w", snapErr)
+	}
+
+	var childFilesystems []string
+	if out, err := runCommandOutput(fastZfsTimeout, "zfs", "list", "-H", "-r", "-t", "filesystem,volume", "-o", "name", dsName); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			name := strings.TrimSpace(line)
+			if strings.HasPrefix(name, dsName+"/") {
 				childFilesystems = append(childFilesystems, name)
 			}
 		}
@@ -1711,17 +1850,6 @@ func (m *Manager) RollbackSnapshotWithOptions(snapshot string, recursive bool) (
 	}
 
 	targets, skippedChildren := buildRollbackPlan(dsName, snapTag, childFilesystems, snaps, recursive)
-
-	if m.mockMode {
-		var rolledBack []string
-		for _, targetSnap := range targets {
-			if err := m.rollbackMockSnapshotLocked(targetSnap); err != nil {
-				return rolledBack, skippedChildren, err
-			}
-			rolledBack = append(rolledBack, targetSnap)
-		}
-		return rolledBack, skippedChildren, nil
-	}
 
 	runner := m.defaultRollbackRunner()
 	var rolledBack []string
@@ -1807,7 +1935,7 @@ func unexportNFSForMounts(run func(time.Duration, string, ...string) ([]byte, er
 	mountpoints := make([]string, 0, len(entries))
 	for _, e := range entries {
 		mp := strings.TrimSpace(e.mountpoint)
-		if strings.HasPrefix(mp, "/mnt/") {
+		if isSafeStorageMountpoint(mp) {
 			mountpoints = append(mountpoints, strings.TrimRight(mp, "/"))
 		}
 	}
@@ -2244,9 +2372,6 @@ func (m *Manager) CreatePool(name, vdevType string, disks []string, ashift int, 
 
 // DestroyPool destroys a storage pool
 func (m *Manager) DestroyPool(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	name = strings.TrimSpace(name)
 	name = strings.TrimPrefix(name, "/dev/")
 	if err := validate.PoolName(name); err != nil {
@@ -2254,6 +2379,8 @@ func (m *Manager) DestroyPool(name string) error {
 	}
 
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		delete(m.mockPools, name)
 		for ds := range m.mockDS {
 			if ds == name || strings.HasPrefix(ds, name+"/") {
@@ -2275,9 +2402,12 @@ func (m *Manager) DestroyPool(name string) error {
 
 	out, err := runCommand(defaultZfsTimeout, "zpool", "destroy", "-f", name)
 	if err != nil {
-		// Terminate remaining processes holding /mnt/ handles and force kernel unmount before retrying.
+		// Terminate remaining processes holding storage handles and force kernel unmount before retrying.
 		m.releaseMountsForTarget(name, true)
 		out, err = runCommand(defaultZfsTimeout, "zpool", "destroy", "-f", name)
+		if err != nil {
+			_, _ = runCommand(fastZfsTimeout, "exportfs", "-ra")
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("zpool destroy failed: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -2559,10 +2689,108 @@ func findMountHoldingPIDs(mountpoint string) []int {
 	return findMountHoldingPIDsWithReader("/proc", mountpoint, os.Getpid(), os.Readlink)
 }
 
+func isSafeStorageMountpoint(mp string) bool {
+	mp = strings.TrimRight(strings.TrimSpace(mp), "/")
+	for _, prefix := range []string{"/mnt/", "/srv/", "/storage/"} {
+		if strings.HasPrefix(mp, prefix) && len(mp) > len(prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPathMountedFromMountinfo(mountinfoContent, mountpoint string) bool {
+	target := strings.TrimRight(strings.TrimSpace(mountpoint), "/")
+	if target == "" || target == "/" {
+		return false
+	}
+	for _, line := range strings.Split(mountinfoContent, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		mp := strings.ReplaceAll(fields[4], `\040`, " ")
+		if strings.TrimRight(mp, "/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+func isPathMounted(mountpoint string) bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		_, mpErr := runCommand(fastZfsTimeout, "mountpoint", "-q", mountpoint)
+		return mpErr == nil
+	}
+	return isPathMountedFromMountinfo(string(data), mountpoint)
+}
+
+type mountReleaseOps struct {
+	run         func(time.Duration, string, ...string) ([]byte, error)
+	isMounted   func(string) bool
+	termHolders func(string)
+	fuserPath   string
+	closeSamba  func(func(time.Duration, string, ...string) ([]byte, error), []zfsMountEntry)
+	unexportNFS func(func(time.Duration, string, ...string) ([]byte, error), []zfsMountEntry) bool
+}
+
+func releaseMountsWithOps(mounts []zfsMountEntry, forceKill bool, ops mountReleaseOps) {
+	if forceKill {
+		if ops.unexportNFS != nil {
+			_ = ops.unexportNFS(ops.run, mounts)
+		}
+		if ops.closeSamba != nil {
+			ops.closeSamba(ops.run, mounts)
+		}
+	}
+
+	for _, entry := range mounts {
+		// Never run fuser/umount on datasets that are already unmounted:
+		// doing so would target the underlying root filesystem '/'!
+		if !entry.mounted {
+			continue
+		}
+		if _, err := ops.run(fastZfsTimeout, "zfs", "unmount", "-f", entry.name); err == nil {
+			continue
+		}
+		if !forceKill {
+			continue
+		}
+		if ops.isMounted != nil && !ops.isMounted(entry.mountpoint) {
+			continue
+		}
+
+		// Strictly limit process termination / fuser to active storage mountpoints under /mnt/, /srv/, or /storage/.
+		if isSafeStorageMountpoint(entry.mountpoint) {
+			if ops.termHolders != nil {
+				ops.termHolders(entry.mountpoint)
+			}
+			if _, err := ops.run(fastZfsTimeout, "zfs", "unmount", "-f", entry.name); err == nil {
+				continue
+			}
+			if (ops.isMounted == nil || ops.isMounted(entry.mountpoint)) && ops.fuserPath != "" {
+				_, _ = ops.run(fastZfsTimeout, ops.fuserPath, "-km", entry.mountpoint)
+			}
+		}
+		if _, retryErr := ops.run(fastZfsTimeout, "zfs", "unmount", "-f", entry.name); retryErr != nil {
+			if ops.isMounted == nil || ops.isMounted(entry.mountpoint) {
+				if _, umErr := ops.run(fastZfsTimeout, "umount", "-f", entry.mountpoint); umErr != nil {
+					if ops.isMounted == nil || ops.isMounted(entry.mountpoint) {
+						_, _ = ops.run(fastZfsTimeout, "umount", "-lf", entry.mountpoint)
+					}
+				}
+			}
+		}
+	}
+}
+
 // releaseMountsForTarget unmounts target and any descendant ZFS filesystems deepest-first.
-// When forceKill is true, active Samba shares on those mountpoints are closed and processes
-// holding open handles inside /mnt/ mountpoints are terminated (via fuser and /proc inspection)
-// before retrying zfs unmount -f, falling back to umount -f / umount -lf only as last resort.
+// When forceKill is true, active NFS exports and Samba shares on those mountpoints are closed and
+// processes holding open handles inside actively mounted storage paths are terminated safely.
 func (m *Manager) releaseMountsForTarget(target string, forceKill bool) {
 	mounts := collectTargetMounts(target)
 	if len(mounts) == 0 {
@@ -2570,54 +2798,27 @@ func (m *Manager) releaseMountsForTarget(target string, forceKill bool) {
 		return
 	}
 
-	if forceKill {
-		closeSambaSharesForMountpoints(runCommand, mounts)
-	}
-
-	fuserPath, fuserErr := exec.LookPath("fuser")
-	for _, entry := range mounts {
-		if entry.mounted {
-			if _, err := runCommand(fastZfsTimeout, "zfs", "unmount", "-f", entry.name); err == nil && !forceKill {
-				continue
-			}
-		} else if !forceKill {
-			continue
-		}
-
-		if !forceKill {
-			continue
-		}
-
-		// Strictly limit fuser / /proc process termination to ZFS mountpoints under /mnt/ to never touch system paths.
-		if strings.HasPrefix(entry.mountpoint, "/mnt/") && len(entry.mountpoint) > len("/mnt/") {
-			if fuserErr == nil && fuserPath != "" {
-				_, _ = runCommand(fastZfsTimeout, fuserPath, "-km", entry.mountpoint)
-			}
-		}
-		if _, err := runCommand(fastZfsTimeout, "zfs", "unmount", "-f", entry.name); err != nil {
-			if strings.HasPrefix(entry.mountpoint, "/mnt/") && len(entry.mountpoint) > len("/mnt/") {
-				terminateMountHolders(entry.mountpoint)
-			}
-			if _, retryErr := runCommand(fastZfsTimeout, "zfs", "unmount", "-f", entry.name); retryErr != nil {
-				if _, umErr := runCommand(fastZfsTimeout, "umount", "-f", entry.mountpoint); umErr != nil {
-					_, _ = runCommand(fastZfsTimeout, "umount", "-lf", entry.mountpoint)
-				}
-			}
-		}
-	}
+	fuserPath, _ := exec.LookPath("fuser")
+	releaseMountsWithOps(mounts, forceKill, mountReleaseOps{
+		run:         runCommand,
+		isMounted:   isPathMounted,
+		termHolders: terminateMountHolders,
+		fuserPath:   fuserPath,
+		closeSamba:  closeSambaSharesForMountpoints,
+		unexportNFS: unexportNFSForMounts,
+	})
 }
 
 // ExportPool exports a storage pool safely
 func (m *Manager) ExportPool(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	name = strings.TrimSpace(name)
 	if err := validate.PoolName(name); err != nil {
 		return fmt.Errorf("invalid pool name: %w", err)
 	}
 
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		if p, ok := m.mockPools[name]; ok {
 			m.mockExported[name] = &ImportablePool{
 				Name:   name,
@@ -2647,6 +2848,9 @@ func (m *Manager) ExportPool(name string) error {
 		if err != nil {
 			m.releaseMountsForTarget(name, true)
 			out, err = runCommand(defaultZfsTimeout, "zpool", "export", "-f", name)
+			if err != nil {
+				_, _ = runCommand(fastZfsTimeout, "exportfs", "-ra")
+			}
 		}
 	}
 	if err != nil {
@@ -2657,10 +2861,9 @@ func (m *Manager) ExportPool(name string) error {
 
 // FindImportablePools scans for pools that can be imported
 func (m *Manager) FindImportablePools() ([]*ImportablePool, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	if m.mockMode {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
 		var list []*ImportablePool
 		for _, p := range m.mockExported {
 			list = append(list, p)
@@ -2729,13 +2932,13 @@ func parseImportablePools(out []byte) []*ImportablePool {
 
 // ImportPool imports an existing storage pool
 func (m *Manager) ImportPool(nameOrID, newName string, force bool, readonly ...bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	nameOrID = strings.TrimSpace(nameOrID)
 	newName = strings.TrimSpace(newName)
 	if nameOrID == "" {
 		return fmt.Errorf("pool name or ID is required")
+	}
+	if validate.PoolName(nameOrID) != nil && !isNumericGUID(nameOrID) {
+		return fmt.Errorf("invalid pool name or numeric ID '%s'", nameOrID)
 	}
 	if newName != "" {
 		if err := validate.PoolName(newName); err != nil {
@@ -2744,6 +2947,8 @@ func (m *Manager) ImportPool(nameOrID, newName string, force bool, readonly ...b
 	}
 
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		var found *ImportablePool
 		var foundKey string
 		for k, p := range m.mockExported {
@@ -2979,16 +3184,30 @@ func executeZfsPoolImport(
 
 	// Import with -N (do not mount yet) so foreign/TrueNAS mountpoints like /<pool>
 	// or OS paths can be normalized permanently under /mnt/<pool> before mounting.
+	// For read-only imports (where zfs set mountpoint is impossible), isolate mountpoints under -R /mnt.
 	args := []string{"import", "-N"}
 	if force {
 		args = append(args, "-f")
 	}
 	if isReadOnly {
-		args = append(args, "-o", "readonly=on")
+		args = append(args, "-o", "readonly=on", "-R", "/mnt")
 	}
 	args = append(args, nameOrID)
 	if newName != "" {
 		args = append(args, newName)
+	}
+
+	// If renaming by numeric GUID, try resolving the original pool name before import so /mnt/<old> relocations work.
+	resolvedOldName := ""
+	if newName != "" && isNumericGUID(nameOrID) {
+		if impOut, impErr := runCmd(fastZfsTimeout, "zpool", "import"); impErr == nil {
+			for _, ip := range parseImportablePools(impOut) {
+				if ip.ID == nameOrID {
+					resolvedOldName = ip.Name
+					break
+				}
+			}
+		}
 	}
 
 	out, err := runCmd(defaultZfsTimeout, "zpool", args...)
@@ -3001,7 +3220,7 @@ func executeZfsPoolImport(
 				dirArgs = append(dirArgs, "-f")
 			}
 			if isReadOnly {
-				dirArgs = append(dirArgs, "-o", "readonly=on")
+				dirArgs = append(dirArgs, "-o", "readonly=on", "-R", "/mnt")
 			}
 			dirArgs = append(dirArgs, nameOrID)
 			if newName != "" {
@@ -3039,8 +3258,8 @@ func executeZfsPoolImport(
 		if !isReadOnly {
 			propsOut, propErr := runCmd(fastZfsTimeout, "zfs", "get", "-H", "-t", "filesystem", "-o", "name,value,source", "-r", "mountpoint", targetPool)
 			if propErr == nil {
-				oldPoolName := ""
-				if newName != "" && validate.PoolName(nameOrID) == nil {
+				oldPoolName := resolvedOldName
+				if oldPoolName == "" && newName != "" && validate.PoolName(nameOrID) == nil {
 					oldPoolName = nameOrID
 				}
 				for _, upd := range planImportMountpointUpdates(targetPool, oldPoolName, parseZfsMountpointProps(propsOut)) {
@@ -3050,7 +3269,9 @@ func executeZfsPoolImport(
 				}
 			}
 		}
-		_ = ensureDatasetTreeMounted(runCmd, collectMounts, targetPool)
+		if mountErr := ensureDatasetTreeMounted(runCmd, collectMounts, targetPool); mountErr != nil {
+			return fmt.Errorf("pool '%s' imported, but mounting failed: %w", targetPool, mountErr)
+		}
 	} else {
 		_, _ = runCmd(defaultZfsTimeout, "zfs", "mount", "-a")
 	}
@@ -3059,9 +3280,6 @@ func executeZfsPoolImport(
 
 // TrimPool initiates a TRIM operation across all SSD / NVMe vdevs in the pool
 func (m *Manager) TrimPool(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	name = strings.TrimSpace(name)
 	if err := validate.PoolName(name); err != nil {
 		return fmt.Errorf("invalid pool name: %w", err)
@@ -3080,15 +3298,14 @@ func (m *Manager) TrimPool(name string) error {
 
 // ClearPool clears errors and device faults on a pool
 func (m *Manager) ClearPool(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	name = strings.TrimSpace(name)
 	if err := validate.PoolName(name); err != nil {
 		return fmt.Errorf("invalid pool name: %w", err)
 	}
 
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		if p, ok := m.mockPools[name]; ok {
 			p.Health = HealthOnline
 			p.Scrub.Errors = 0
@@ -3097,7 +3314,7 @@ func (m *Manager) ClearPool(name string) error {
 				p.Vdevs[i].WriteErrors = 0
 				p.Vdevs[i].CksumErrors = 0
 			}
-			syncPoolFields(p)
+			syncPoolFieldsWithMode(p, true)
 		}
 		return nil
 	}
@@ -3111,9 +3328,6 @@ func (m *Manager) ClearPool(name string) error {
 
 // AddVdev expands pool capacity or adds auxiliary vdevs (log, cache, special metadata, spare)
 func (m *Manager) AddVdev(pool, vdevType string, disks []string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	pool = strings.TrimSpace(pool)
 	if err := validate.PoolName(pool); err != nil {
 		return fmt.Errorf("invalid pool name: %w", err)
@@ -3142,11 +3356,31 @@ func (m *Manager) AddVdev(pool, vdevType string, disks []string) error {
 	}
 
 	vdevType = strings.ToLower(strings.TrimSpace(vdevType))
-	if vdevType == "mirror" && len(cleanDisks) < 2 {
-		return fmt.Errorf("adding a mirror vdev requires at least 2 disks (got %d)", len(cleanDisks))
+	switch vdevType {
+	case "", "stripe", "single", "disk", "data", "log", "cache", "special", "spare", "dedup":
+	case "mirror":
+		if len(cleanDisks) < 2 {
+			return fmt.Errorf("adding a mirror vdev requires at least 2 disks (got %d)", len(cleanDisks))
+		}
+	case "raidz", "raidz1":
+		if len(cleanDisks) < 3 {
+			return fmt.Errorf("adding a %s vdev requires at least 3 disks (got %d)", vdevType, len(cleanDisks))
+		}
+	case "raidz2":
+		if len(cleanDisks) < 4 {
+			return fmt.Errorf("adding a raidz2 vdev requires at least 4 disks (got %d)", len(cleanDisks))
+		}
+	case "raidz3":
+		if len(cleanDisks) < 5 {
+			return fmt.Errorf("adding a raidz3 vdev requires at least 5 disks (got %d)", len(cleanDisks))
+		}
+	default:
+		return fmt.Errorf("invalid vdev type '%s'", vdevType)
 	}
 
 	if m.mockMode {
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		if p, ok := m.mockPools[pool]; ok {
 			role := vdevType
 			if role == "" || role == "data" || role == "disk" || role == "single" {

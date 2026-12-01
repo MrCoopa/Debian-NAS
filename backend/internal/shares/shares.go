@@ -132,21 +132,24 @@ func (m *Manager) saveUserPasswordsLocked() {
 	}
 	_ = os.MkdirAll(filepath.Dir(m.authConfigPath), 0755)
 	if data, err := json.MarshalIndent(m.userPasswords, "", "  "); err == nil {
-		_ = os.WriteFile(m.authConfigPath, data, 0600)
+		tmpPath := m.authConfigPath + ".tmp"
+		if err := os.WriteFile(tmpPath, data, 0600); err == nil {
+			_ = os.Rename(tmpPath, m.authConfigPath)
+		}
 	}
 }
 
 // VerifyUserPassword checks whether username is a known account and strictly validates the password
 // against stored NAS user hashes, Linux /etc/shadow (via system crypt), or Samba's passdb (NT hash).
 func (m *Manager) VerifyUserPassword(username, password string) (validUser bool, hasStoredHash bool, passwordMatch bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	username = strings.ToLower(strings.TrimSpace(username))
 	if username == "" || strings.TrimSpace(password) == "" {
 		return false, false, false
 	}
 
+	m.mu.RLock()
+	mockMode := m.mockMode
+	expectedHash := m.userPasswords[username]
 	if username == "root" || username == "admin" {
 		validUser = true
 	} else if _, ok := m.users[username]; ok {
@@ -159,19 +162,19 @@ func (m *Manager) VerifyUserPassword(username, password string) (validUser bool,
 			}
 		}
 	}
+	m.mu.RUnlock()
 
-	// 1. Check NAS password store (/etc/nas/users_auth.json or mock store)
-	if expectedHash, ok := m.userPasswords[username]; ok && expectedHash != "" {
+	// 1. Check authoritative NAS password store (/etc/nas/users_auth.json or mock store).
+	// Fail closed if an authoritative hash is stored for this user so old shadow/Samba passwords cannot bypass it.
+	if expectedHash != "" {
 		actualHash := hashUserPassword(username, password)
 		if subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedHash)) == 1 {
 			return true, true, true
 		}
-		if m.mockMode {
-			return true, true, false
-		}
+		return true, true, false
 	}
 
-	if m.mockMode {
+	if mockMode {
 		return validUser, true, false
 	}
 
@@ -182,6 +185,7 @@ func (m *Manager) VerifyUserPassword(username, password string) (validUser bool,
 		if shadowOk {
 			return true, true, true
 		}
+		return true, true, false
 	}
 
 	// 3. Check Samba passdb (pdbedit -L -w <username>) for storage users created via smbpasswd
@@ -191,30 +195,19 @@ func (m *Manager) VerifyUserPassword(username, password string) (validUser bool,
 		if sambaOk {
 			return true, true, true
 		}
+		return true, true, false
 	}
 
 	if !validUser {
 		return false, false, false
 	}
 
-	// 4. If logging in as 'admin' or passwordless 'root', allow root's /etc/shadow password
-	// or any configured NAS/Samba user password if root has no shadow password set.
-	if username == "admin" || (username == "root" && !hasShadow && !hasSamba) {
+	// 4. For the built-in virtual 'admin' account (when no dedicated admin password was configured yet),
+	// allow authenticating with root's /etc/shadow password ONLY — NEVER accept regular SMB users' passwords.
+	if username == "admin" {
 		hasRootShadow, rootShadowOk := verifyLinuxShadowPassword("root", password)
 		if hasRootShadow && rootShadowOk {
 			return true, true, true
-		}
-		if !hasRootShadow {
-			for u, h := range m.userPasswords {
-				if h != "" && subtle.ConstantTimeCompare([]byte(hashUserPassword(u, password)), []byte(h)) == 1 {
-					return true, true, true
-				}
-			}
-			for u := range m.users {
-				if _, ok := verifySambaPassdbPassword(u, password); ok {
-					return true, true, true
-				}
-			}
 		}
 	}
 
@@ -225,6 +218,9 @@ func (m *Manager) VerifyUserPassword(username, password string) (validUser bool,
 // built-in perl-base crypt() binding to libcrypt.so (supporting yescrypt $y$, sha512 $6$, bcrypt $2b$, etc.).
 func verifyLinuxShadowPassword(username, password string) (hasHash bool, match bool) {
 	if runtime.GOOS != "linux" {
+		return false, false
+	}
+	if strings.ContainsAny(password, "\n\r\x00") {
 		return false, false
 	}
 	data, err := os.ReadFile("/etc/shadow")
@@ -248,10 +244,11 @@ func verifyLinuxShadowPassword(username, password string) (hasHash bool, match b
 		return false, false
 	}
 
+	// Pass both password and shadowHash over stdin (never in CLI argv / ps aux).
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "perl", "-e", `chomp($pw = <STDIN>); $h = $ARGV[0]; exit(crypt($pw, $h) eq $h ? 0 : 1)`, shadowHash)
-	cmd.Stdin = strings.NewReader(password)
+	cmd := exec.CommandContext(ctx, "perl", "-e", `chomp($pw = <STDIN>); chomp($h = <STDIN>); exit(crypt($pw, $h) eq $h ? 0 : 1)`)
+	cmd.Stdin = strings.NewReader(password + "\n" + shadowHash + "\n")
 	if err := cmd.Run(); err == nil {
 		return true, true
 	}
@@ -433,24 +430,58 @@ func (m *Manager) loadLinuxShares() {
 				continue
 			}
 			if exp := parseNfsExportLine(line); exp != nil {
-				m.nfsExports[exp.Path] = exp
+				if existing, ok := m.nfsExports[exp.Path]; ok && existing != nil {
+					existing.AllowedClients = strings.TrimSpace(existing.AllowedClients + " " + exp.AllowedClients)
+				} else {
+					m.nfsExports[exp.Path] = exp
+				}
 			}
 		}
 	}
 }
 
+func parseSmbBool(val string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "yes", "true", "1":
+		return true, true
+	case "no", "false", "0":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func parseNfsExportLine(line string) *NfsExport {
-	parts := strings.Fields(strings.TrimSpace(line))
-	if len(parts) < 2 {
+	line = strings.TrimSpace(line)
+	if line == "" {
 		return nil
 	}
-	path := parts[0]
+	var expPath, rest string
+	if strings.HasPrefix(line, `"`) {
+		endQuote := strings.Index(line[1:], `"`)
+		if endQuote < 0 {
+			return nil
+		}
+		expPath = line[1 : 1+endQuote]
+		rest = strings.TrimSpace(line[2+endQuote:])
+	} else {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return nil
+		}
+		expPath = fields[0]
+		rest = strings.Join(fields[1:], " ")
+	}
+	parts := strings.Fields(rest)
+	if expPath == "" || len(parts) < 1 {
+		return nil
+	}
 	var clients []string
 	var rawTokens []string
 	firstOpts := ""
 	allSameOpts := true
 
-	for i, token := range parts[1:] {
+	for i, token := range parts {
 		rawTokens = append(rawTokens, token)
 		client := token
 		opts := "rw,sync,no_subtree_check"
@@ -476,7 +507,7 @@ func parseNfsExportLine(line string) *NfsExport {
 		allowedClients = "*"
 	}
 	return &NfsExport{
-		Path:           path,
+		Path:           expPath,
 		AllowedClients: allowedClients,
 		Options:        firstOpts,
 		ReadOnly:       strings.Contains(","+firstOpts+",", ",ro,") || strings.HasPrefix(firstOpts, "ro,") || firstOpts == "ro",
@@ -494,34 +525,45 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 	scanner := bufio.NewScanner(bytes.NewReader(b))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "path") {
-			parts := strings.Split(line, "=")
-			if len(parts) >= 2 {
-				share.Path = strings.TrimSpace(parts[1])
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(parts[0]))
+		val := strings.TrimSpace(parts[1])
+		switch key {
+		case "path":
+			share.Path = val
+		case "comment":
+			share.Comment = val
+		case "read only":
+			if bVal, ok := parseSmbBool(val); ok {
+				share.ReadOnly = bVal
 			}
-		} else if strings.HasPrefix(line, "comment") {
-			parts := strings.Split(line, "=")
-			if len(parts) >= 2 {
-				share.Comment = strings.TrimSpace(parts[1])
+		case "writable", "writeable":
+			if bVal, ok := parseSmbBool(val); ok {
+				share.ReadOnly = !bVal
 			}
-		} else if strings.HasPrefix(line, "read only") {
-			share.ReadOnly = strings.Contains(strings.ToLower(line), "yes")
-		} else if strings.HasPrefix(line, "guest ok") {
-			share.GuestOk = strings.Contains(strings.ToLower(line), "yes")
-		} else if strings.Contains(line, "fruit:time machine = yes") {
-			share.TimeMachine = true
-		} else if strings.HasPrefix(line, "valid users") {
-			parts := strings.Split(line, "=")
-			if len(parts) >= 2 {
-				raw := strings.Fields(strings.TrimSpace(parts[1]))
-				var uList []string
-				for _, u := range raw {
-					if u != "@nasusers" && u != "" {
-						uList = append(uList, u)
-					}
+		case "guest ok", "public":
+			if bVal, ok := parseSmbBool(val); ok {
+				share.GuestOk = bVal
+			}
+		case "fruit:time machine":
+			if bVal, ok := parseSmbBool(val); ok {
+				share.TimeMachine = bVal
+			}
+		case "valid users":
+			raw := strings.Fields(val)
+			var uList []string
+			for _, u := range raw {
+				if u != "@nasusers" && u != "" {
+					uList = append(uList, u)
 				}
-				share.ValidUsers = uList
 			}
+			share.ValidUsers = uList
 		}
 	}
 	return share
@@ -577,6 +619,7 @@ func isManagedSmbGlobalLine(lower string) bool {
 		"disable spoolss",
 		"show add printer wizard",
 		"ntlm auth",
+		"fruit:aapl",
 	} {
 		if strings.HasPrefix(lower, prefix+" =") || strings.HasPrefix(lower, prefix+"=") {
 			return true
@@ -595,11 +638,12 @@ func normalizeMainSmbConf(content string) string {
 	for _, line := range rawLines {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(trimmed)
+		compact := strings.ReplaceAll(lower, " ", "")
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 			inGlobal = strings.EqualFold(trimmed, "[global]")
 		}
-		if strings.HasPrefix(lower, "include = /etc/samba/nas-shares.conf") ||
-			strings.HasPrefix(lower, "include = /etc/samba/conf.d/") ||
+		if strings.HasPrefix(compact, "include=/etc/samba/nas-shares.conf") ||
+			strings.HasPrefix(compact, "include=/etc/samba/conf.d/") ||
 			strings.Contains(trimmed, "Auto-include Debian NAS shares") ||
 			strings.Contains(trimmed, "Dynamic Debian NAS shares") {
 			continue
@@ -631,6 +675,7 @@ func normalizeMainSmbConf(content string) string {
 		"   usershare allow guests = yes",
 		"   server min protocol = SMB2",
 		"   ntlm auth = ntlmv2-only",
+		"   fruit:aapl = yes",
 		"   socket options = TCP_NODELAY IPTOS_LOWDELAY",
 		"   deadtime = 15",
 		"   keepalive = 30",
@@ -699,21 +744,31 @@ func (m *Manager) syncSambaMasterConfig() error {
 		sb.WriteString("\n")
 	}
 
-	if err := os.WriteFile(masterIncludePath, []byte(sb.String()), 0644); err != nil {
+	tmpMaster := masterIncludePath + ".tmp"
+	if err := os.WriteFile(tmpMaster, []byte(sb.String()), 0644); err != nil {
 		return fmt.Errorf("failed to write %s: %w", masterIncludePath, err)
+	}
+	if err := os.Rename(tmpMaster, masterIncludePath); err != nil {
+		_ = os.Remove(tmpMaster)
+		return fmt.Errorf("failed to commit %s: %w", masterIncludePath, err)
 	}
 
 	smbConfPath := "/etc/samba/smb.conf"
 	if data, err := os.ReadFile(smbConfPath); err == nil {
 		updated := normalizeMainSmbConf(string(data))
 		if updated != string(data) {
-			_ = os.WriteFile(smbConfPath, []byte(updated), 0644)
+			tmpSmb := smbConfPath + ".tmp"
+			if err := os.WriteFile(tmpSmb, []byte(updated), 0644); err == nil {
+				_ = os.Rename(tmpSmb, smbConfPath)
+			}
 		}
 	}
 
-	// Validate with testparm if available
+	// Validate with testparm if available before reloading smbd
 	if _, err := exec.LookPath("testparm"); err == nil {
-		_, _ = runCmdWithTimeout(5*time.Second, "testparm", "-s")
+		if out, err := runCmdWithTimeout(5*time.Second, "testparm", "-s"); err != nil {
+			return fmt.Errorf("samba config validation (testparm -s) failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
 	}
 
 	// Reload smbd and nmbd cleanly without dropping existing Windows SMB sessions.
@@ -990,7 +1045,6 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   directory mask = 2775\n")
 	sb.WriteString("   force create mode = 0664\n")
 	sb.WriteString("   force directory mode = 0775\n")
-	sb.WriteString("   inherit permissions = yes\n")
 	sb.WriteString("   change notify = yes\n")
 	sb.WriteString("   kernel change notify = no\n")
 	sb.WriteString("   ea support = yes\n")
@@ -1004,7 +1058,7 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   level2 oplocks = yes\n")
 	sb.WriteString("   kernel oplocks = no\n")
 	if s.GuestOk {
-		sb.WriteString("   force user = root\n")
+		sb.WriteString("   force user = nobody\n")
 		sb.WriteString("   force group = nasusers\n")
 	} else {
 		sb.WriteString("   force group = nasusers\n")
@@ -1025,16 +1079,102 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	if s.TimeMachine {
 		sb.WriteString("   vfs objects = catia fruit streams_xattr\n")
 		sb.WriteString("   fruit:time machine = yes\n")
-		sb.WriteString("   fruit:aapl = yes\n")
+		sb.WriteString("   fruit:metadata = stream\n")
+		sb.WriteString("   fruit:nfs_aces = no\n")
 	}
 
 	return sb.String()
 }
 
-func (m *Manager) SaveNfs(e *NfsExport) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// splitNfsClients splits a client specification string on whitespace and on commas OUTSIDE parentheses,
+// preserving per-client option lists such as "192.168.1.10(rw,sync), 192.168.1.20(ro,sync)".
+func splitNfsClients(raw string) []string {
+	var tokens []string
+	var cur strings.Builder
+	depth := 0
+	for _, r := range raw {
+		switch r {
+		case '(':
+			depth++
+			cur.WriteRune(r)
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+			cur.WriteRune(r)
+		case ',', ' ', '\t', '\n', '\r':
+			if depth == 0 {
+				if cur.Len() > 0 {
+					tokens = append(tokens, cur.String())
+					cur.Reset()
+				}
+			} else {
+				cur.WriteRune(r)
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
 
+func normalizeNfsOptionsReadOnly(options string, readOnly bool) string {
+	options = strings.TrimSpace(options)
+	if options == "" {
+		if readOnly {
+			return "ro,sync,no_subtree_check,no_root_squash"
+		}
+		return "rw,sync,no_subtree_check,no_root_squash"
+	}
+	parts := strings.Split(options, ",")
+	var out []string
+	foundMode := false
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if p == "rw" || p == "ro" {
+			if !foundMode {
+				if readOnly {
+					out = append(out, "ro")
+				} else {
+					out = append(out, "rw")
+				}
+				foundMode = true
+			}
+			continue
+		}
+		out = append(out, p)
+	}
+	if !foundMode {
+		if readOnly {
+			out = append([]string{"ro"}, out...)
+		} else {
+			out = append([]string{"rw"}, out...)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func (m *Manager) ensureAncestorsTraversable(targetPath string) {
+	for p := filepath.Dir(targetPath); strings.HasPrefix(filepath.ToSlash(p), "/mnt"); p = filepath.Dir(p) {
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			_, _ = m.execCmd(5*time.Second, "chmod", "a+x", p)
+		}
+		if filepath.ToSlash(p) == "/mnt" {
+			break
+		}
+	}
+	if info, err := os.Stat("/mnt"); err == nil && info.IsDir() {
+		_ = os.Chmod("/mnt", info.Mode().Perm()|0111)
+	}
+}
+
+func (m *Manager) SaveNfs(e *NfsExport) error {
 	if err := validate.SharePath(e.Path); err != nil {
 		return fmt.Errorf("invalid export path: %w", err)
 	}
@@ -1045,7 +1185,7 @@ func (m *Manager) SaveNfs(e *NfsExport) error {
 	if e.AllowedClients == "" {
 		e.AllowedClients = "*"
 	}
-	clientTokens := strings.Fields(strings.ReplaceAll(e.AllowedClients, ",", " "))
+	clientTokens := splitNfsClients(e.AllowedClients)
 	if len(clientTokens) == 0 {
 		clientTokens = []string{"*"}
 	}
@@ -1070,52 +1210,40 @@ func (m *Manager) SaveNfs(e *NfsExport) error {
 		}
 	}
 
-	// Normalise options and enforce ReadOnly consistency and no_root_squash for Proxmox/Linux
-	options := e.Options
-	if options == "" {
-		if e.ReadOnly {
-			options = "ro,sync,no_subtree_check,no_root_squash"
-		} else {
-			options = "rw,sync,no_subtree_check,no_root_squash"
-		}
-	} else if e.ReadOnly {
-		options = strings.ReplaceAll(options, "rw,", "ro,")
-		if strings.HasSuffix(options, ",rw") {
-			options = strings.TrimSuffix(options, ",rw") + ",ro"
-		} else if options == "rw" {
-			options = "ro"
-		}
-	}
-	e.Options = options
+	// Normalise options and enforce symmetric ReadOnly consistency (ro <-> rw)
+	e.Options = normalizeNfsOptionsReadOnly(e.Options, e.ReadOnly)
 	e.Path = filepath.ToSlash(filepath.Clean(e.Path))
+	e.Enabled = true
 
+	m.mu.Lock()
 	m.nfsExports[e.Path] = e
-
-	if m.mockMode {
+	isMock := m.mockMode
+	if isMock {
+		m.mu.Unlock()
 		return nil
 	}
 
-	// Ensure folder exists and permissions are open for Proxmox/NFS clients
+	// Ensure folder exists with appropriate mode (respecting ReadOnly)
+	dirMode := os.FileMode(0777)
+	if e.ReadOnly {
+		dirMode = 0755
+	}
 	if _, err := os.Stat(e.Path); os.IsNotExist(err) {
-		_ = os.MkdirAll(e.Path, 0777)
+		_ = os.MkdirAll(e.Path, dirMode)
 	}
-	_ = os.Chmod(e.Path, 0777)
-
-	for p := filepath.Dir(e.Path); strings.HasPrefix(filepath.ToSlash(p), "/mnt"); p = filepath.Dir(p) {
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			_ = os.Chmod(p, 0755)
-		}
-	}
-	_ = os.Chmod("/mnt", 0755)
+	_ = os.Chmod(e.Path, dirMode)
+	m.ensureAncestorsTraversable(e.Path)
 
 	cleanPath := filepath.ToSlash(e.Path)
 	m.applyZfsPosixAclForPath(cleanPath)
 
 	if err := m.writeNfsExportsLocked(); err != nil {
+		m.mu.Unlock()
 		return err
 	}
+	m.mu.Unlock()
 
-	_ = m.fixNfsPermissionsLocked(e.Path)
+	_ = m.FixNfsPermissions(e.Path)
 	return nil
 }
 
@@ -1175,7 +1303,11 @@ func (m *Manager) writeNfsExportsLocked() error {
 					formattedSpecs = append(formattedSpecs, fmt.Sprintf("%s(%s)", tok, options))
 				}
 			}
-			sb.WriteString(fmt.Sprintf("%s %s\n", exp.Path, strings.Join(formattedSpecs, " ")))
+			exportPath := exp.Path
+			if strings.ContainsAny(exportPath, " \t") {
+				exportPath = fmt.Sprintf("%q", exportPath)
+			}
+			sb.WriteString(fmt.Sprintf("%s %s\n", exportPath, strings.Join(formattedSpecs, " ")))
 		}
 	}
 
@@ -1411,9 +1543,17 @@ func (m *Manager) SetUserPassword(username, password string) error {
 		return nil
 	}
 
-	// 1. Ensure nasusers group exists and user is member
+	// 1. Ensure nasusers group exists and Linux user exists (for virtual admin too)
 	_, _ = runCmdWithTimeout(5*time.Second, "groupadd", "-f", "nasusers")
-	_, _ = runCmdWithTimeout(5*time.Second, "usermod", "-aG", "nasusers", username)
+	if _, idErr := runCmdWithTimeout(3*time.Second, "id", username); idErr != nil {
+		nologin := "/usr/sbin/nologin"
+		if _, statErr := os.Stat(nologin); statErr != nil {
+			nologin = "/bin/false"
+		}
+		_, _ = runCmdWithTimeout(5*time.Second, "useradd", "-M", "-s", nologin, "-G", "nasusers", "-c", "NAS Storage User", username)
+	} else {
+		_, _ = runCmdWithTimeout(5*time.Second, "usermod", "-aG", "nasusers", username)
+	}
 
 	// 2. Set Samba password via smbpasswd
 	ctxPw, cancelPw := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1429,9 +1569,11 @@ func (m *Manager) SetUserPassword(username, password string) error {
 			updateCmd := exec.CommandContext(ctxUp, "smbpasswd", "-s", username)
 			updateCmd.Stdin = strings.NewReader(fmt.Sprintf("%s\n%s\n", password, password))
 			if uOut, uErr := updateCmd.CombinedOutput(); uErr != nil {
-				return fmt.Errorf("smbpasswd update failed: %v (%s)", uErr, strings.TrimSpace(string(uOut)))
+				if username != "admin" {
+					return fmt.Errorf("smbpasswd update failed: %v (%s)", uErr, strings.TrimSpace(string(uOut)))
+				}
 			}
-		} else {
+		} else if username != "admin" {
 			return fmt.Errorf("smbpasswd failed: %v (%s)", err, outStr)
 		}
 	}
@@ -1440,7 +1582,11 @@ func (m *Manager) SetUserPassword(username, password string) error {
 	_, _ = runCmdWithTimeout(5*time.Second, "smbpasswd", "-e", username)
 
 	if _, ok := m.users[username]; !ok {
-		m.users[username] = StorageUser{Username: username, Role: "user"}
+		role := "user"
+		if username == "admin" {
+			role = "admin"
+		}
+		m.users[username] = StorageUser{Username: username, Role: role}
 	}
 	m.userPasswords[username] = hashUserPassword(username, password)
 	m.saveUserPasswordsLocked()
@@ -1450,21 +1596,24 @@ func (m *Manager) SetUserPassword(username, password string) error {
 // FixSharePermissions applies appropriate ownership and group permissions on the share path.
 func (m *Manager) FixSharePermissions(name string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	s, ok := m.smbShares[name]
 	if !ok || s == nil {
+		m.mu.Unlock()
 		return fmt.Errorf("share '%s' not found", name)
 	}
-
 	if m.mockMode {
+		m.mu.Unlock()
 		return nil
 	}
 
-	// 1. Ensure group nasusers exists and known valid users are members (never recreate deleted users)
-	_, _ = m.execCmd(5*time.Second, "groupadd", "-f", "nasusers")
+	sharePath := s.Path
+	isReadOnly := s.ReadOnly
+	isGuest := s.GuestOk
+	origValidUsers := append([]string(nil), s.ValidUsers...)
+	hadRestrictedUsers := !isGuest && len(origValidUsers) > 0
+
 	var activeValidUsers []string
-	for _, u := range s.ValidUsers {
+	for _, u := range origValidUsers {
 		uClean := strings.ToLower(strings.TrimSpace(u))
 		if uClean == "" {
 			continue
@@ -1474,39 +1623,38 @@ func (m *Manager) FixSharePermissions(name string) error {
 			continue
 		}
 		activeValidUsers = append(activeValidUsers, u)
-		ctxId, cancelId := context.WithTimeout(context.Background(), 3*time.Second)
-		err := exec.CommandContext(ctxId, "id", u).Run()
-		cancelId()
-		if err != nil {
-			nologin := "/usr/sbin/nologin"
-			if _, statErr := os.Stat(nologin); statErr != nil {
-				nologin = "/bin/false"
+	}
+	if hadRestrictedUsers && len(activeValidUsers) == 0 {
+		// Never widen a previously restricted share to @nasusers when its users were deleted!
+		activeValidUsers = []string{"root"}
+	}
+
+	validUsersChanged := len(activeValidUsers) != len(origValidUsers)
+	if !validUsersChanged {
+		for i := range activeValidUsers {
+			if activeValidUsers[i] != origValidUsers[i] {
+				validUsersChanged = true
+				break
 			}
-			_, _ = m.execCmd(5*time.Second, "useradd", "-M", "-s", nologin, "-G", "nasusers", "-c", "NAS Storage User", u)
-		} else {
-			_, _ = runCmdWithTimeout(5*time.Second, "usermod", "-aG", "nasusers", u)
 		}
 	}
-	s.ValidUsers = activeValidUsers
-
-	// 2. Ensure parent dirs under /mnt are traversable (chmod 0755)
-	for p := s.Path; strings.HasPrefix(filepath.ToSlash(p), "/mnt"); p = filepath.Dir(p) {
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			_, _ = m.execCmd(5*time.Second, "chmod", "0755", p)
+	if validUsersChanged {
+		s.ValidUsers = activeValidUsers
+		if m.sambaConfDir != "" {
+			confPath := filepath.Join(m.sambaConfDir, fmt.Sprintf("%s.conf", s.Name))
+			tmpPath := confPath + ".tmp"
+			if err := os.WriteFile(tmpPath, []byte(m.generateSmbConfig(s)), 0644); err == nil {
+				_ = os.Rename(tmpPath, confPath)
+			}
 		}
+		_ = m.syncSambaMasterConfig()
 	}
-	_ = os.Chmod("/mnt", 0755)
 
-	// 2.5 Lift restrictive ZFS ACLs only on the specific dataset backing s.Path (never pool-wide)
-	cleanPath := filepath.ToSlash(s.Path)
-	m.applyZfsPosixAclForPath(cleanPath)
-
-	// 3. Primary owner: single user if assigned, else non-root storage user or root
 	primaryUser := "root"
-	if len(s.ValidUsers) == 1 && s.ValidUsers[0] != "" {
-		primaryUser = s.ValidUsers[0]
-	} else if len(s.ValidUsers) > 1 {
-		for _, u := range s.ValidUsers {
+	if len(activeValidUsers) == 1 && activeValidUsers[0] != "" {
+		primaryUser = activeValidUsers[0]
+	} else if len(activeValidUsers) > 1 {
+		for _, u := range activeValidUsers {
 			if u != "" && u != "root" {
 				primaryUser = u
 				break
@@ -1528,38 +1676,64 @@ func (m *Manager) FixSharePermissions(name string) error {
 			}
 		}
 	}
+	m.mu.Unlock()
+
+	// 1. Ensure group nasusers exists and active valid users are members
+	_, _ = m.execCmd(5*time.Second, "groupadd", "-f", "nasusers")
+	for _, u := range activeValidUsers {
+		ctxId, cancelId := context.WithTimeout(context.Background(), 3*time.Second)
+		err := exec.CommandContext(ctxId, "id", u).Run()
+		cancelId()
+		if err != nil {
+			nologin := "/usr/sbin/nologin"
+			if _, statErr := os.Stat(nologin); statErr != nil {
+				nologin = "/bin/false"
+			}
+			_, _ = m.execCmd(5*time.Second, "useradd", "-M", "-s", nologin, "-G", "nasusers", "-c", "NAS Storage User", u)
+		} else {
+			_, _ = runCmdWithTimeout(5*time.Second, "usermod", "-aG", "nasusers", u)
+		}
+	}
+
+	// 2. Ensure parent dirs under /mnt are traversable (+x only; never strip parent share write bits!)
+	m.ensureAncestorsTraversable(sharePath)
+
+	// 2.5 Lift restrictive ZFS ACLs only on the specific dataset backing sharePath (never pool-wide)
+	cleanPath := filepath.ToSlash(sharePath)
+	m.applyZfsPosixAclForPath(cleanPath)
 
 	m.permMu.Lock()
-	pgDirs := m.detectPostgresDirs(s.Path)
+	pgDirs := m.detectPostgresDirs(sharePath)
 	if primaryUser != "root" {
-		_, _ = m.execCmd(15*time.Second, "chown", "-R", primaryUser+":nasusers", s.Path)
+		_, _ = m.execCmd(15*time.Second, "chown", "-R", primaryUser+":nasusers", sharePath)
 	} else {
-		_, _ = m.execCmd(15*time.Second, "chgrp", "-R", "nasusers", s.Path)
+		_, _ = m.execCmd(15*time.Second, "chgrp", "-R", "nasusers", sharePath)
 	}
-	_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", s.Path)
-	_, _ = m.execCmd(15*time.Second, "find", s.Path, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
+	switch {
+	case isReadOnly:
+		_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rX,go-w", sharePath)
+		_, _ = m.execCmd(15*time.Second, "find", sharePath, "-type", "d", "-exec", "chmod", "0755", "{}", "+")
+	case isGuest:
+		_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", sharePath)
+		_, _ = m.execCmd(15*time.Second, "find", sharePath, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
+	default:
+		_, _ = m.execCmd(15*time.Second, "chmod", "-R", "ug+rwX,o-w", sharePath)
+		_, _ = m.execCmd(15*time.Second, "find", sharePath, "-type", "d", "-exec", "chmod", "2775", "{}", "+")
+	}
 	m.restorePostgresDirs(pgDirs)
 	m.permMu.Unlock()
 
 	// Touch path and reload Samba config without restarting smbd processes
-	_, _ = m.execCmd(5*time.Second, "touch", s.Path)
+	_, _ = m.execCmd(5*time.Second, "touch", sharePath)
 	_, _ = m.execCmd(5*time.Second, "smbcontrol", "all", "reload-config")
 
 	return nil
 }
 
-// FixNfsPermissions applies appropriate ownership and open permissions on the NFS export path.
-// Sets open permissions (2777 / a+rwX) and group nasusers so that heterogeneous NFS clients
-// (Proxmox root, Linux UID 1000, Windows NFS client) can read and write without Unix User\root permission denied errors.
+// FixNfsPermissions applies appropriate ownership and permissions on the NFS export path.
 func (m *Manager) FixNfsPermissions(path string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return m.fixNfsPermissionsLocked(path)
-}
-
-func (m *Manager) fixNfsPermissionsLocked(path string) error {
 	cleanPath := filepath.ToSlash(filepath.Clean(path))
+	m.mu.RLock()
 	var exp *NfsExport
 	for p, e := range m.nfsExports {
 		if filepath.Clean(p) == filepath.Clean(cleanPath) {
@@ -1569,28 +1743,14 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 		}
 	}
 	if exp == nil {
+		m.mu.RUnlock()
 		return fmt.Errorf("NFS export '%s' not found", path)
 	}
-
 	if m.mockMode {
+		m.mu.RUnlock()
 		return nil
 	}
-
-	// 1. Ensure group nasusers exists
-	_, _ = m.execCmd(5*time.Second, "groupadd", "-f", "nasusers")
-
-	// 2. Ensure parent dirs under /mnt are traversable (chmod 0755)
-	for p := filepath.Dir(cleanPath); strings.HasPrefix(filepath.ToSlash(p), "/mnt"); p = filepath.Dir(p) {
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			_, _ = m.execCmd(5*time.Second, "chmod", "0755", p)
-		}
-	}
-	_ = os.Chmod("/mnt", 0755)
-
-	// 2.5 Lift restrictive ZFS ACLs only on the specific dataset backing cleanPath (never pool-wide)
-	m.applyZfsPosixAclForPath(cleanPath)
-
-	// 3. Primary owner: find first storage user if available, else root
+	isReadOnly := exp.ReadOnly
 	primaryUser := "root"
 	for u := range m.users {
 		if u != "" && u != "root" && u != "admin" {
@@ -1606,6 +1766,16 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 			}
 		}
 	}
+	m.mu.RUnlock()
+
+	// 1. Ensure group nasusers exists
+	_, _ = m.execCmd(5*time.Second, "groupadd", "-f", "nasusers")
+
+	// 2. Ensure parent dirs under /mnt are traversable (+x only; never strip parent share write bits)
+	m.ensureAncestorsTraversable(cleanPath)
+
+	// 2.5 Lift restrictive ZFS ACLs only on the specific dataset backing cleanPath (never pool-wide)
+	m.applyZfsPosixAclForPath(cleanPath)
 
 	m.permMu.Lock()
 	pgDirs := m.detectPostgresDirs(cleanPath)
@@ -1615,9 +1785,14 @@ func (m *Manager) fixNfsPermissionsLocked(path string) error {
 		_, _ = m.execCmd(15*time.Second, "chgrp", "-R", "nasusers", cleanPath)
 	}
 
-	// 4. Permissions: full read/write for all users, setgid 2777 on directories
-	_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", cleanPath)
-	_, _ = m.execCmd(15*time.Second, "find", cleanPath, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
+	// 4. Respect ReadOnly flag when setting permissions
+	if isReadOnly {
+		_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rX,go-w", cleanPath)
+		_, _ = m.execCmd(15*time.Second, "find", cleanPath, "-type", "d", "-exec", "chmod", "0755", "{}", "+")
+	} else {
+		_, _ = m.execCmd(15*time.Second, "chmod", "-R", "a+rwX", cleanPath)
+		_, _ = m.execCmd(15*time.Second, "find", cleanPath, "-type", "d", "-exec", "chmod", "2777", "{}", "+")
+	}
 	m.restorePostgresDirs(pgDirs)
 	m.permMu.Unlock()
 
@@ -1645,11 +1820,18 @@ func (m *Manager) removeUserFromAllSharesLocked(username string) {
 			}
 		}
 		if removed {
+			if !s.GuestOk && len(kept) == 0 {
+				// Keep private share restricted (root-only) instead of widening to @nasusers!
+				kept = []string{"root"}
+			}
 			s.ValidUsers = kept
 			modifiedAny = true
 			if !m.mockMode && m.sambaConfDir != "" {
 				confPath := filepath.Join(m.sambaConfDir, fmt.Sprintf("%s.conf", s.Name))
-				_ = os.WriteFile(confPath, []byte(m.generateSmbConfig(s)), 0644)
+				tmpPath := confPath + ".tmp"
+				if err := os.WriteFile(tmpPath, []byte(m.generateSmbConfig(s)), 0644); err == nil {
+					_ = os.Rename(tmpPath, confPath)
+				}
 			}
 		}
 	}
@@ -1660,24 +1842,43 @@ func (m *Manager) removeUserFromAllSharesLocked(username string) {
 
 func (m *Manager) applyZfsPosixAclForPath(sharePath string) {
 	slashPath := strings.TrimRight(filepath.ToSlash(filepath.Clean(sharePath)), "/")
-	if !strings.HasPrefix(slashPath, "/mnt/") {
+	if !strings.HasPrefix(slashPath, "/") || slashPath == "/" {
 		return
 	}
-	rel := strings.Trim(strings.TrimPrefix(slashPath, "/mnt/"), "/")
-	if rel == "" {
-		return
-	}
-	parts := strings.Split(rel, "/")
 	targetDataset := ""
-	for i := len(parts); i >= 1; i-- {
-		candidate := strings.Join(parts[:i], "/")
-		if _, err := m.execCmd(3*time.Second, "zfs", "list", "-H", "-o", "name", candidate); err == nil {
-			targetDataset = candidate
-			break
+	if out, err := m.execCmd(5*time.Second, "zfs", "list", "-H", "-t", "filesystem", "-o", "name,mountpoint"); err == nil && len(out) > 0 {
+		bestLen := -1
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			fields := strings.Split(line, "\t")
+			if len(fields) < 2 {
+				continue
+			}
+			dsName := strings.TrimSpace(fields[0])
+			mp := strings.TrimRight(strings.TrimSpace(fields[1]), "/")
+			if !strings.HasPrefix(mp, "/") || mp == "" {
+				continue
+			}
+			if (slashPath == mp || strings.HasPrefix(slashPath, mp+"/")) && len(mp) > bestLen {
+				bestLen = len(mp)
+				targetDataset = dsName
+			}
+		}
+	}
+	if targetDataset == "" && strings.HasPrefix(slashPath, "/mnt/") {
+		rel := strings.Trim(strings.TrimPrefix(slashPath, "/mnt/"), "/")
+		if rel != "" {
+			parts := strings.Split(rel, "/")
+			for i := len(parts); i >= 1; i-- {
+				candidate := strings.Join(parts[:i], "/")
+				if _, err := m.execCmd(3*time.Second, "zfs", "list", "-H", "-o", "name", candidate); err == nil {
+					targetDataset = candidate
+					break
+				}
+			}
 		}
 	}
 	if targetDataset == "" {
-		targetDataset = parts[0]
+		return
 	}
 	_, _ = m.execCmd(5*time.Second, "zfs", "set", "acltype=posix", targetDataset)
 	_, _ = m.execCmd(5*time.Second, "zfs", "set", "aclmode=discard", targetDataset)

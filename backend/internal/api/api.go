@@ -1,11 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,24 +30,41 @@ import (
 	"debian-nas/internal/zfs"
 )
 
+const (
+	sessionTTL        = 3 * time.Hour
+	maxRequestBodyLen = 2 << 20 // 2 MiB
+	maxLoginFailures  = 10
+	loginFailureWin   = 5 * time.Minute
+)
+
+type sessionEntry struct {
+	username  string
+	role      string
+	expiresAt time.Time
+}
+
 type Server struct {
-	cfg         *config.Config
-	sys         *system.Collector
-	disks       *disks.Manager
-	zfs         *zfs.Manager
-	shares      *shares.Manager
-	cloudsync   *cloudsync.Manager
-	notify      *notify.Manager
-	updater     *system.UpdateManager
-	staticFS    fs.FS
-	web         *web.Engine
-	startTime   time.Time
-	snapPageMu  sync.RWMutex
-	snapPages   map[string]int
-	snapFilters map[string]string
-	eventMu     sync.RWMutex
-	events      []NotificationItem
-	nextEventID int
+	cfg           *config.Config
+	sys           *system.Collector
+	disks         *disks.Manager
+	zfs           *zfs.Manager
+	shares        *shares.Manager
+	cloudsync     *cloudsync.Manager
+	notify        *notify.Manager
+	updater       *system.UpdateManager
+	staticFS      fs.FS
+	web           *web.Engine
+	startTime     time.Time
+	snapPageMu    sync.RWMutex
+	snapPages     map[string]int
+	snapFilters   map[string]string
+	eventMu       sync.RWMutex
+	events        []NotificationItem
+	nextEventID   int
+	sessionMu     sync.RWMutex
+	sessions      map[string]sessionEntry
+	loginMu       sync.Mutex
+	loginAttempts map[string][]time.Time
 }
 
 func NewServer(
@@ -60,19 +83,21 @@ func NewServer(
 
 	mockMode := cfg == nil || cfg.MockMode
 	srv := &Server{
-		cfg:         cfg,
-		sys:         sys,
-		disks:       dm,
-		zfs:         zm,
-		shares:      sm,
-		cloudsync:   cm,
-		notify:      notify.NewManager(mockMode, ""),
-		updater:     system.NewUpdateManager(mockMode),
-		staticFS:    staticFS,
-		web:         webEngine,
-		startTime:   time.Now(),
-		snapPages:   make(map[string]int),
-		snapFilters: make(map[string]string),
+		cfg:           cfg,
+		sys:           sys,
+		disks:         dm,
+		zfs:           zm,
+		shares:        sm,
+		cloudsync:     cm,
+		notify:        notify.NewManager(mockMode, ""),
+		updater:       system.NewUpdateManager(mockMode),
+		staticFS:      staticFS,
+		web:           webEngine,
+		startTime:     time.Now(),
+		snapPages:     make(map[string]int),
+		snapFilters:   make(map[string]string),
+		sessions:      make(map[string]sessionEntry),
+		loginAttempts: make(map[string][]time.Time),
 	}
 
 	if srv.updater != nil {
@@ -347,6 +372,186 @@ func (s *Server) Routes() http.Handler {
 	return s.securityMiddleware(mux)
 }
 
+func constantTimeEqual(a, b string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	if strings.TrimSpace(r.RemoteAddr) != "" {
+		return strings.TrimSpace(r.RemoteAddr)
+	}
+	return "unknown"
+}
+
+func (s *Server) createSession(username, role string) (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(buf)
+	now := time.Now()
+
+	s.sessionMu.Lock()
+	if s.sessions == nil {
+		s.sessions = make(map[string]sessionEntry)
+	}
+	for k, v := range s.sessions {
+		if now.After(v.expiresAt) {
+			delete(s.sessions, k)
+		}
+	}
+	s.sessions[token] = sessionEntry{
+		username:  username,
+		role:      role,
+		expiresAt: now.Add(sessionTTL),
+	}
+	s.sessionMu.Unlock()
+	return token, nil
+}
+
+func (s *Server) validateSession(r *http.Request) (sessionEntry, bool) {
+	cookie, err := r.Cookie("nas_session")
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		return sessionEntry{}, false
+	}
+	s.sessionMu.RLock()
+	entry, ok := s.sessions[cookie.Value]
+	s.sessionMu.RUnlock()
+	if !ok {
+		return sessionEntry{}, false
+	}
+	if time.Now().After(entry.expiresAt) {
+		s.sessionMu.Lock()
+		delete(s.sessions, cookie.Value)
+		s.sessionMu.Unlock()
+		return sessionEntry{}, false
+	}
+	return entry, true
+}
+
+func (s *Server) revokeSession(r *http.Request) {
+	if cookie, err := r.Cookie("nas_session"); err == nil && cookie.Value != "" {
+		s.sessionMu.Lock()
+		delete(s.sessions, cookie.Value)
+		s.sessionMu.Unlock()
+	}
+}
+
+func (s *Server) hasValidAuthToken(r *http.Request) bool {
+	if s.cfg == nil || s.cfg.AuthToken == "" {
+		return false
+	}
+	expected := s.cfg.AuthToken
+	if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
+		if constantTimeEqual(strings.TrimPrefix(authHeader, "Bearer "), expected) {
+			return true
+		}
+	}
+	if constantTimeEqual(r.Header.Get("X-Auth-Token"), expected) {
+		return true
+	}
+	if cookie, err := r.Cookie("nas_session"); err == nil && constantTimeEqual(cookie.Value, expected) {
+		return true
+	}
+	return false
+}
+
+func (s *Server) isAuthenticatedRequest(r *http.Request) bool {
+	if s.hasValidAuthToken(r) {
+		return true
+	}
+	_, ok := s.validateSession(r)
+	return ok
+}
+
+func (s *Server) isAuthEnforced() bool {
+	if s.cfg == nil {
+		return false
+	}
+	return !s.cfg.MockMode || s.cfg.AuthToken != ""
+}
+
+func (s *Server) allowLoginAttempt(ip string) bool {
+	now := time.Now()
+	cutoff := now.Add(-loginFailureWin)
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if s.loginAttempts == nil {
+		s.loginAttempts = make(map[string][]time.Time)
+	}
+	recent := s.loginAttempts[ip][:0]
+	for _, ts := range s.loginAttempts[ip] {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	if len(recent) == 0 {
+		delete(s.loginAttempts, ip)
+		return true
+	}
+	s.loginAttempts[ip] = recent
+	return len(recent) < maxLoginFailures
+}
+
+func (s *Server) recordFailedLogin(ip string) {
+	now := time.Now()
+	cutoff := now.Add(-loginFailureWin)
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if s.loginAttempts == nil {
+		s.loginAttempts = make(map[string][]time.Time)
+	}
+	recent := s.loginAttempts[ip][:0]
+	for _, ts := range s.loginAttempts[ip] {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	s.loginAttempts[ip] = append(recent, now)
+}
+
+func (s *Server) clearFailedLogins(ip string) {
+	s.loginMu.Lock()
+	delete(s.loginAttempts, ip)
+	s.loginMu.Unlock()
+}
+
+func (s *Server) isAdminUser(username string) bool {
+	u := strings.ToLower(strings.TrimSpace(username))
+	if u == "root" || u == "admin" {
+		return true
+	}
+	if s.shares != nil {
+		if users, err := s.shares.ListUsers(); err == nil {
+			for _, su := range users {
+				if strings.EqualFold(su.Username, u) {
+					return strings.EqualFold(su.Role, "admin")
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isAllowedOrigin(origin, reqHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	hostname := strings.ToLower(u.Hostname())
+	return hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1"
+}
+
 func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 1. Security Headers
@@ -359,15 +564,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 
 		// 2. Strict Origin/Host checks - No wildcard CORS
 		if origin != "" {
-			originHost := origin
-			if idx := strings.Index(origin, "://"); idx != -1 {
-				originHost = origin[idx+3:]
-			}
-			if idx := strings.Index(originHost, "/"); idx != -1 {
-				originHost = originHost[:idx]
-			}
-
-			if originHost == host || strings.HasPrefix(originHost, "localhost:") || strings.HasPrefix(originHost, "127.0.0.1:") || originHost == "localhost" || originHost == "127.0.0.1" {
+			if isAllowedOrigin(origin, host) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -383,38 +580,16 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// 3. Authentication Check (protects /api/v1/*, /ui/actions/*, and /ui/partials/* when AuthToken is configured)
+		if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete) {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyLen)
+		}
+
+		// 3. Authentication Check (protects /api/v1/*, /ui/actions/*, and /ui/partials/*)
 		isAPIPath := strings.HasPrefix(r.URL.Path, "/api/v1/")
 		isUIProtectedPath := strings.HasPrefix(r.URL.Path, "/ui/actions/") || strings.HasPrefix(r.URL.Path, "/ui/partials/")
-		if s.cfg != nil && s.cfg.AuthToken != "" && (isAPIPath || isUIProtectedPath) {
+		if s.isAuthEnforced() && (isAPIPath || isUIProtectedPath) {
 			if r.URL.Path != "/api/v1/auth/login" && r.URL.Path != "/api/v1/auth/status" {
-				authenticated := false
-
-				authHeader := r.Header.Get("Authorization")
-				if authHeader != "" {
-					token := strings.TrimPrefix(authHeader, "Bearer ")
-					if token == s.cfg.AuthToken {
-						authenticated = true
-					}
-				}
-
-				if !authenticated && r.Header.Get("X-Auth-Token") == s.cfg.AuthToken {
-					authenticated = true
-				}
-
-				if !authenticated {
-					if cookie, err := r.Cookie("nas_session"); err == nil && cookie.Value == s.cfg.AuthToken {
-						authenticated = true
-					}
-				}
-
-				if !authenticated && isUIProtectedPath {
-					if cookie, err := r.Cookie("nas_user"); err == nil && strings.TrimSpace(cookie.Value) != "" {
-						authenticated = true
-					}
-				}
-
-				if !authenticated {
+				if !s.isAuthenticatedRequest(r) {
 					if isUIProtectedPath && r.Header.Get("HX-Request") == "true" {
 						w.Header().Set("HX-Redirect", "/login?error=expired")
 					}
@@ -429,55 +604,79 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	authenticated := true
-	if s.cfg.AuthToken != "" {
-		authenticated = false
-		if cookie, err := r.Cookie("nas_session"); err == nil && cookie.Value == s.cfg.AuthToken {
-			authenticated = true
-		} else if r.Header.Get("X-Auth-Token") == s.cfg.AuthToken || strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") == s.cfg.AuthToken {
-			authenticated = true
-		}
-	}
+	authEnabled := s.isAuthEnforced()
+	authenticated := !authEnabled || s.isAuthenticatedRequest(r)
 	s.jsonResponse(w, http.StatusOK, map[string]any{
-		"auth_enabled":  s.cfg.AuthToken != "",
+		"auth_enabled":  authEnabled,
 		"authenticated": authenticated,
 	})
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIPFromRequest(r)
+	if !s.allowLoginAttempt(ip) {
+		s.errorResponse(w, http.StatusTooManyRequests, "Too many failed login attempts; please try again later")
+		return
+	}
+
 	var req struct {
-		Token string `json:"token"`
+		Token    string `json:"token"`
+		Username string `json:"username"`
+		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.errorResponse(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
 
-	if s.cfg.AuthToken == "" || req.Token == s.cfg.AuthToken {
-		http.SetCookie(w, &http.Cookie{
-			Name:     "nas_session",
-			Value:    req.Token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-			MaxAge:   86400 * 30, // 30 days
-		})
-		s.jsonResponse(w, http.StatusOK, map[string]string{"status": "authenticated"})
+	authenticated := false
+	loginUser := "admin"
+
+	if s.cfg != nil && s.cfg.AuthToken != "" && constantTimeEqual(req.Token, s.cfg.AuthToken) {
+		authenticated = true
+	} else if req.Username != "" && req.Password != "" {
+		u := strings.ToLower(strings.TrimSpace(req.Username))
+		if s.isAdminUser(u) && s.shares != nil {
+			validUser, _, pwMatch := s.shares.VerifyUserPassword(u, req.Password)
+			if validUser && pwMatch {
+				authenticated = true
+				loginUser = u
+			}
+		}
+	} else if !s.isAuthEnforced() {
+		authenticated = true
+	}
+
+	if !authenticated {
+		s.recordFailedLogin(ip)
+		if s.notify != nil {
+			s.notify.Notify(notify.EventAuthLoginFailed, "auth-fail:"+ip, "Failed API Login Attempt", fmt.Sprintf("Failed API authentication attempt from %s", ip), "error")
+		}
+		s.errorResponse(w, http.StatusUnauthorized, "Invalid authentication credentials")
 		return
 	}
 
-	s.errorResponse(w, http.StatusUnauthorized, "Invalid authentication token")
-}
-
-func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	s.clearFailedLogins(ip)
+	sessionToken, err := s.createSession(loginUser, "admin")
+	if err != nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Failed to create session")
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "nas_session",
-		Value:    "",
+		Value:    sessionToken,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   -1,
+		MaxAge:   int(sessionTTL.Seconds()),
+		Expires:  time.Now().Add(sessionTTL),
 	})
+	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "authenticated"})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	s.revokeSession(r)
+	s.clearAuthCookies(w)
 	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "logged out"})
 }
 
@@ -494,8 +693,19 @@ func (s *Server) errorResponse(w http.ResponseWriter, status int, message string
 // ---------------- 1. System Handlers ----------------
 
 func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
+	if s.sys == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "System collector not initialized")
+		return
+	}
 	status := s.sys.GetStatus()
-	allDisks, _ := s.disks.ListDisks()
+	if status == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "System status unavailable")
+		return
+	}
+	var allDisks []*disks.DiskInfo
+	if s.disks != nil {
+		allDisks, _ = s.disks.ListDisks()
+	}
 
 	spinningCount := 0
 	standbyCount := 0
@@ -533,10 +743,18 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetArcConfig(w http.ResponseWriter, r *http.Request) {
+	if s.sys == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "System collector not initialized")
+		return
+	}
 	s.jsonResponse(w, http.StatusOK, s.sys.GetArcConfig())
 }
 
 func (s *Server) handleSetArcConfig(w http.ResponseWriter, r *http.Request) {
+	if s.sys == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "System collector not initialized")
+		return
+	}
 	var req struct {
 		MaxBytes  *uint64 `json:"max_bytes"`
 		MinBytes  *uint64 `json:"min_bytes"`
@@ -1012,6 +1230,38 @@ func (s *Server) handleClearPool(w http.ResponseWriter, r *http.Request) {
 	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "errors cleared", "pool": pool})
 }
 
+// resolveBenchmarkDir strictly validates target against existing mounted ZFS dataset mountpoints
+// (or /tmp when target is empty) and rejects fio multi-file delimiters like ':'.
+func (s *Server) resolveBenchmarkDir(target string) (string, error) {
+	if strings.ContainsAny(target, ":\n\r\x00") || strings.Contains(target, "..") {
+		return "", fmt.Errorf("invalid benchmark target '%s'", target)
+	}
+	if target == "" {
+		return "/tmp", nil
+	}
+	if s.zfs == nil {
+		return "", fmt.Errorf("ZFS manager unavailable to validate benchmark target")
+	}
+	datasets, err := s.zfs.ListDatasets()
+	if err != nil {
+		return "", fmt.Errorf("could not list ZFS datasets for benchmark validation: %w", err)
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(target))
+	for _, ds := range datasets {
+		mp := strings.TrimRight(strings.TrimSpace(ds.Mountpoint), "/")
+		if !strings.HasPrefix(mp, "/") || mp == "/" {
+			continue
+		}
+		if ds.Name == target || mp == cleaned || filepath.ToSlash(filepath.Join("/mnt", target)) == mp {
+			if info, statErr := os.Stat(mp); statErr == nil && info.IsDir() {
+				return mp, nil
+			}
+			return "", fmt.Errorf("benchmark target '%s' mountpoint '%s' is not accessible", target, mp)
+		}
+	}
+	return "", fmt.Errorf("benchmark target '%s' is not a valid mounted ZFS pool or dataset", target)
+}
+
 // Storage Benchmark Engine (FIO Storage Testing)
 func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -1030,6 +1280,10 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 	if target == "" {
 		target = strings.TrimSpace(req.TargetPath)
 	}
+	if strings.ContainsAny(target, ":\n\r\x00") || strings.Contains(target, "..") {
+		s.errorResponse(w, http.StatusBadRequest, "Invalid benchmark target")
+		return
+	}
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
 		mode = strings.TrimSpace(req.Profile)
@@ -1037,13 +1291,20 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 	if req.SizeMB <= 0 {
 		req.SizeMB = 1024
 	}
+	if req.SizeMB < 16 {
+		req.SizeMB = 16
+	} else if req.SizeMB > 4096 {
+		req.SizeMB = 4096
+	}
 
 	var readMB, writeMB float64
 	var iops int
 	var latMs float64
 
+	isMock := s.cfg == nil || s.cfg.MockMode
+
 	// If running in production (not mock mode):
-	if !s.cfg.MockMode {
+	if !isMock {
 		if runtime.GOOS != "linux" {
 			s.errorResponse(w, http.StatusBadRequest, "Storage benchmarks via FIO are only supported on Linux")
 			return
@@ -1053,14 +1314,19 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		targetPath := "/tmp/.nas_bench.tmp"
-		if target != "" && !strings.Contains(target, "..") {
-			if strings.HasPrefix(target, "/") {
-				targetPath = filepath.Join(filepath.Clean(target), ".nas_bench.tmp")
-			} else {
-				targetPath = filepath.Join("/mnt", filepath.Clean(target), ".nas_bench.tmp")
-			}
+		benchDir, err := s.resolveBenchmarkDir(target)
+		if err != nil {
+			s.errorResponse(w, http.StatusBadRequest, err.Error())
+			return
 		}
+		tmpFile, err := os.CreateTemp(benchDir, ".nas_bench_*.tmp")
+		if err != nil {
+			s.errorResponse(w, http.StatusInternalServerError, "Failed to create temporary benchmark file: "+err.Error())
+			return
+		}
+		targetPath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer os.Remove(targetPath)
 
 		fioArgs := []string{
 			"--name=nas_bench",
@@ -1071,7 +1337,15 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 			"--output-format=json",
 		}
 		switch mode {
-		case "rand4k", "rand_read", "rand_write":
+		case "seq_read":
+			fioArgs = append(fioArgs, "--rw=read", "--bs=1M", "--iodepth=8")
+		case "seq_write":
+			fioArgs = append(fioArgs, "--rw=write", "--bs=1M", "--iodepth=8")
+		case "rand_read":
+			fioArgs = append(fioArgs, "--rw=randread", "--bs=4k", "--iodepth=32")
+		case "rand_write":
+			fioArgs = append(fioArgs, "--rw=randwrite", "--bs=4k", "--iodepth=32")
+		case "rand4k":
 			fioArgs = append(fioArgs, "--rw=randrw", "--bs=4k", "--iodepth=32")
 		default:
 			fioArgs = append(fioArgs, "--rw=readwrite", "--bs=1M", "--iodepth=8")
@@ -1080,11 +1354,16 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 		fioCtx, fioCancel := context.WithTimeout(r.Context(), 120*time.Second)
 		defer fioCancel()
 		cmd := exec.CommandContext(fioCtx, "fio", fioArgs...)
-		out, err := cmd.CombinedOutput()
-		_ = os.Remove(targetPath)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 
 		if err != nil {
-			s.errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("fio execution failed: %v (%s)", err, strings.TrimSpace(string(out))))
+			errDetail := strings.TrimSpace(stderr.String())
+			if errDetail == "" {
+				errDetail = strings.TrimSpace(string(out))
+			}
+			s.errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("fio execution failed: %v (%s)", err, errDetail))
 			return
 		}
 
@@ -1100,6 +1379,9 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 				Write struct {
 					BwBytes uint64  `json:"bw_bytes"`
 					Iops    float64 `json:"iops"`
+					LatNs   struct {
+						Mean float64 `json:"mean"`
+					} `json:"lat_ns"`
 				} `json:"write"`
 			} `json:"jobs"`
 		}
@@ -1112,7 +1394,11 @@ func (s *Server) handleStorageBenchmark(w http.ResponseWriter, r *http.Request) 
 		readMB = float64(j.Read.BwBytes) / (1024 * 1024)
 		writeMB = float64(j.Write.BwBytes) / (1024 * 1024)
 		iops = int(j.Read.Iops + j.Write.Iops)
-		latMs = j.Read.LatNs.Mean / 1_000_000
+		if j.Read.LatNs.Mean > 0 {
+			latMs = j.Read.LatNs.Mean / 1_000_000
+		} else {
+			latMs = j.Write.LatNs.Mean / 1_000_000
+		}
 	} else {
 		// Mock calculation
 		readMB = 542.4
@@ -1223,13 +1509,21 @@ func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
 		s.errorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	appliedAtime := "off"
 	if req.Atime != "" && req.Atime != "off" {
-		_ = s.zfs.SetDatasetProperty(req.Name, "atime", req.Atime)
+		if err := s.zfs.SetDatasetProperty(req.Name, "atime", req.Atime); err != nil {
+			s.errorResponse(w, http.StatusBadRequest, "Dataset created, but failed to set atime: "+err.Error())
+			return
+		}
+		appliedAtime = req.Atime
 	}
 	if req.Quota != "" && req.Quota != "none" {
-		_ = s.zfs.SetDatasetProperty(req.Name, "quota", req.Quota)
+		if err := s.zfs.SetDatasetProperty(req.Name, "quota", req.Quota); err != nil {
+			s.errorResponse(w, http.StatusBadRequest, "Dataset created, but failed to set quota: "+err.Error())
+			return
+		}
 	}
-	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "created", "atime": "off"})
+	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "created", "atime": appliedAtime})
 }
 
 func (s *Server) handleDestroyDataset(w http.ResponseWriter, r *http.Request) {
@@ -1301,6 +1595,9 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 // executes the rollback (optionally including matching descendant snapshots), and reloads
 // SMB/NFS shares so connected clients immediately see restored snapshot files.
 func (s *Server) rollbackSnapshotSynced(snapshot string, recursive bool) ([]string, []string, error) {
+	if s.zfs == nil {
+		return nil, nil, fmt.Errorf("ZFS manager not initialized")
+	}
 	dsName := snapshot
 	if at := strings.IndexByte(snapshot, '@'); at >= 0 {
 		dsName = snapshot[:at]
@@ -1356,9 +1653,9 @@ func (s *Server) handleRollbackSnapshot(w http.ResponseWriter, r *http.Request) 
 		s.errorResponse(w, http.StatusBadRequest, "Snapshot target required")
 		return
 	}
-	if strings.Count(target, "@") > 1 {
-		parts := strings.Split(target, "@")
-		target = parts[0] + "@" + parts[len(parts)-1]
+	if strings.Count(target, "@") != 1 {
+		s.errorResponse(w, http.StatusBadRequest, "Malformed snapshot name: expected 'dataset@snapshot'")
+		return
 	}
 	rolledBack, skippedChildren, err := s.rollbackSnapshotSynced(target, recursive)
 	if err != nil {
@@ -1395,9 +1692,9 @@ func (s *Server) handleDestroySnapshot(w http.ResponseWriter, r *http.Request) {
 		s.errorResponse(w, http.StatusBadRequest, "Snapshot name required")
 		return
 	}
-	if strings.Count(name, "@") > 1 {
-		parts := strings.Split(name, "@")
-		name = parts[0] + "@" + parts[len(parts)-1]
+	if strings.Count(name, "@") != 1 {
+		s.errorResponse(w, http.StatusBadRequest, "Malformed snapshot name: expected 'dataset@snapshot'")
+		return
 	}
 	if err := s.zfs.DestroySnapshot(name); err != nil {
 		s.errorResponse(w, http.StatusInternalServerError, err.Error())
@@ -1583,9 +1880,9 @@ func (s *Server) handleCloneSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snapshot := strings.TrimSpace(req.Snapshot)
-	if strings.Count(snapshot, "@") > 1 {
-		parts := strings.Split(snapshot, "@")
-		snapshot = parts[0] + "@" + parts[len(parts)-1]
+	if strings.Count(snapshot, "@") != 1 {
+		s.errorResponse(w, http.StatusBadRequest, "Malformed snapshot name: expected 'dataset@snapshot'")
+		return
 	}
 	if err := s.zfs.CloneSnapshot(snapshot, req.TargetDataset); err != nil {
 		s.errorResponse(w, http.StatusInternalServerError, err.Error())

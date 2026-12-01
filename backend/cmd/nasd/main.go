@@ -28,6 +28,11 @@ func main() {
 	mock := flag.Bool("mock", false, "Force mock mode (simulated ZFS and Disks)")
 	flag.Parse()
 
+	explicitFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		explicitFlags[f.Name] = true
+	})
+
 	log.Println("=====================================================")
 	log.Println("  Debian NAS Daemon (Debian 13 Trixie + OpenZFS)     ")
 	log.Println("=====================================================")
@@ -38,14 +43,14 @@ func main() {
 		cfg = config.DefaultConfig()
 	}
 
-	if *port != 8080 {
+	if explicitFlags["port"] {
 		cfg.Port = *port
 	}
-	if *host != "0.0.0.0" {
+	if explicitFlags["host"] {
 		cfg.Host = *host
 	}
-	if *mock {
-		cfg.MockMode = true
+	if explicitFlags["mock"] {
+		cfg.MockMode = *mock
 	}
 
 	// Sub-fs for static files

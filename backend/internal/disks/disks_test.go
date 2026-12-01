@@ -373,5 +373,49 @@ func TestDiskSpindown_PreservedAcrossRebootSdXSwap(t *testing.T) {
 	if got := extractSerialFromByID("/dev/disk/by-id/ata-WDC_WD120EFBX-68B0EN0_WD-WCC4M123456"); got != "WD-WCC4M123456" {
 		t.Errorf("unexpected extracted serial: %q", got)
 	}
+	if got := extractSerialFromByID("/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_2TB_S5GXNX0R123456_1"); got != "S5GXNX0R123456" {
+		t.Errorf("expected NVMe namespace suffix _1 to be stripped, got %q", got)
+	}
+}
+
+func TestSmartParsingAndPartitionStripping(t *testing.T) {
+	// 1. Empty / standby smartctl output must return ok=false so existing warnings aren't wiped
+	if _, _, _, _, _, _, _, ok := parseSmartAttributesOutput(nil); ok {
+		t.Fatal("expected ok=false for empty smartctl output")
+	}
+	if _, _, _, _, _, _, _, ok := parseSmartAttributesOutput([]byte("Device is in STANDBY mode, exit(2)\n")); ok {
+		t.Fatal("expected ok=false for standby smartctl output")
+	}
+
+	// 2. FAILED overall health MUST NOT be downgraded to WARNING when reallocated sectors > 0
+	failedOut := []byte(`
+Serial Number:    WD-FAIL999
+SMART overall-health self-assessment test result: FAILED!
+  5 Reallocated_Sector_Ct   0x0033   001   001   010    Pre-fail  Always   FAILING_NOW 142
+194 Temperature_Celsius     0x0022   110   100   000    Old_age   Always       -       42
+`)
+	temp, _, realloc, _, status, _, serial, ok := parseSmartAttributesOutput(failedOut)
+	if !ok {
+		t.Fatal("expected ok=true for valid failed SMART output")
+	}
+	if status != "FAILED" {
+		t.Fatalf("CRITICAL: SMART FAILED was downgraded to %q", status)
+	}
+	if realloc != 142 || temp != 42 || serial != "WD-FAIL999" {
+		t.Fatalf("unexpected parsed SMART values: temp=%d realloc=%d serial=%q", temp, realloc, serial)
+	}
+
+	// 3. stripPartition must only strip NVMe p<digits> partitions, not arbitrary 'p' in model names
+	if got := stripPartition("nvme0n1p1"); got != "nvme0n1" {
+		t.Errorf("stripPartition(nvme0n1p1) = %q, want nvme0n1", got)
+	}
+	if got := stripPartition("nvme-Crucial_Plus_Corp"); got != "nvme-Crucial_Plus_Corp" {
+		t.Errorf("stripPartition corrupted non-partition NVMe name: %q", got)
+	}
+
+	// 4. Generic permission denied error with exitCode=2 must NOT falsely report STANDBY
+	if st, ok := parseSmartctlStandbyOutput([]byte("Smartctl: Permission denied\n"), 2, errors.New("exit status 2")); ok || st == StateStandby {
+		t.Fatalf("expected ok=false for permission denied exit 2, got (%v, %v)", st, ok)
+	}
 }
 

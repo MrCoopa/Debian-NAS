@@ -649,3 +649,151 @@ func TestWeb_CoreFixesTemplateIntegrity(t *testing.T) {
 		}
 	}
 }
+
+func TestWeb_Step7AuditRegressions(t *testing.T) {
+	engine, err := NewEngine()
+	if err != nil {
+		t.Fatalf("NewEngine error: %v", err)
+	}
+
+	// 1. Bug 34 & 41: app.js periodic poll guard & non-bubbling tab refresh
+	appJS, err := staticFiles.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	appStr := string(appJS)
+	for _, want := range []string{`bubbles: false`, `hxTrig.indexOf("every ") !== -1`, `nasCanBackgroundPoll(elt)`} {
+		if !strings.Contains(appStr, want) {
+			t.Errorf("app.js missing %q", want)
+		}
+	}
+
+	// 2. Bug 35: snapshot_tasks.html must not interpolate FrequencyText/NamingSchema into JS single quotes
+	var stBuf bytes.Buffer
+	err = engine.Render(&stBuf, "partials/snapshot_tasks.html", map[string]interface{}{
+		"SnapshotTasks": []map[string]interface{}{
+			{
+				"ID":            "snap-1",
+				"Dataset":       "DATA/media",
+				"Recursive":     true,
+				"LifetimeValue": 2,
+				"LifetimeUnit":  "week(s)",
+				"NamingSchema":  "auto-%Y-%m-%d');alert(1);//",
+				"Schedule":      "0 0 * * *",
+				"FrequencyText": "Every 'day' & night",
+				"Enabled":       true,
+				"GetKeepFor":    "2 week(s)",
+				"GetFrequency":  "Every 'day' & night",
+				"GetNextRun":    "Tomorrow",
+				"GetLastRun":    "Today",
+				"GetStateClass": "completed",
+				"GetStateLabel": "Completed",
+				"LastMessage":   "OK",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("render snapshot_tasks.html: %v", err)
+	}
+	stHTML := stBuf.String()
+	if strings.Contains(stHTML, `openEditSnapTask('snap-1'`) || !strings.Contains(stHTML, `$el.dataset.snapNamingSchema`) {
+		t.Errorf("snapshot_tasks.html must pass task fields via data-snap-* attributes, not inline JS string interpolation")
+	}
+
+	// 3. Bug 36: topbar Switch User must link to /login?switch=1
+	topbarRaw, err := templateFiles.ReadFile("templates/partials/topbar.html")
+	if err != nil {
+		t.Fatalf("read topbar.html: %v", err)
+	}
+	if !strings.Contains(string(topbarRaw), `href="/login?switch=1"`) {
+		t.Errorf("topbar.html Switch User link must point to /login?switch=1")
+	}
+
+	// 4. Bug 40: sleeping disk with temp <= 0 must show Standby/-- in reporting & disks_table (never fake 35°C)
+	var repBuf bytes.Buffer
+	err = engine.Render(&repBuf, "partials/reporting.html", map[string]interface{}{
+		"System": map[string]interface{}{
+			"DiskIO": map[string]interface{}{"Devices": map[string]interface{}{}},
+			"CPU":    map[string]interface{}{"LoadAvg": []float64{0.1, 0.2, 0.3}},
+			"Memory": map[string]interface{}{},
+			"ZfsArc": map[string]interface{}{},
+		},
+		"Pools": []map[string]interface{}{},
+		"Disks": []map[string]interface{}{
+			{
+				"Name":         "sdb",
+				"Model":        "WD Red",
+				"Serial":       "WD-123",
+				"State":        "SLEEPING",
+				"TemperatureC": -1,
+				"IsRotational": true,
+				"Pool":         "DATA",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("render reporting.html: %v", err)
+	}
+	repHTML := repBuf.String()
+	if strings.Contains(repHTML, "35°C") || strings.Contains(repHTML, "Nominal (35") {
+		t.Errorf("reporting.html fabricated 35°C for sleeping disk")
+	}
+	if !strings.Contains(repHTML, ">Standby<") {
+		t.Errorf("reporting.html did not show Standby badge for SLEEPING disk")
+	}
+
+	// 5. Bug 41: services_list & reporting listen to nasRefresh; arc_stats does not use nasRefresh from:body
+	for _, f := range []string{"templates/partials/services_list.html", "templates/partials/reporting.html"} {
+		raw, rErr := templateFiles.ReadFile(f)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", f, rErr)
+		}
+		if !strings.Contains(string(raw), "nasRefresh") {
+			t.Errorf("%s missing nasRefresh trigger", f)
+		}
+	}
+	arcRaw, _ := templateFiles.ReadFile("templates/partials/arc_stats.html")
+	if strings.Contains(string(arcRaw), "nasRefresh from:body") {
+		t.Errorf("arc_stats.html must use local nasRefresh (not nasRefresh from:body)")
+	}
+
+	// 6. Bug 42: share_datasets_picker skips non-path mountpoints ("none", "legacy", "-")
+	var pickerBuf bytes.Buffer
+	err = engine.Render(&pickerBuf, "partials/share_datasets_picker.html", map[string]interface{}{
+		"Pools": []map[string]interface{}{{"Name": "DATA", "FreeBytes": uint64(1024)}},
+		"Datasets": []map[string]interface{}{
+			{"Name": "DATA/valid", "Pool": "DATA", "Type": "filesystem", "Mountpoint": "/mnt/DATA/valid", "AvailBytes": uint64(512)},
+			{"Name": "DATA/unmounted", "Pool": "DATA", "Type": "filesystem", "Mountpoint": "none", "AvailBytes": uint64(512)},
+			{"Name": "DATA/legacyfs", "Pool": "DATA", "Type": "filesystem", "Mountpoint": "legacy", "AvailBytes": uint64(512)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("render share_datasets_picker.html: %v", err)
+	}
+	pickerHTML := pickerBuf.String()
+	if !strings.Contains(pickerHTML, "DATA/valid") {
+		t.Errorf("share_datasets_picker.html missing valid dataset")
+	}
+	if strings.Contains(pickerHTML, "DATA/unmounted") || strings.Contains(pickerHTML, "DATA/legacyfs") {
+		t.Errorf("share_datasets_picker.html must skip datasets with mountpoint none/legacy:\n%s", pickerHTML)
+	}
+
+	// 7. Bug 42: create_cloudremote disables inactive fieldsets, notification_settings uses lowercase mechanical, dataset_props hides quota on zvol
+	crRaw, _ := templateFiles.ReadFile("templates/modals/create_cloudremote.html")
+	if !strings.Contains(string(crRaw), `:disabled="cloudRemoteForm.type !== 'webdav'"`) {
+		t.Errorf("create_cloudremote.html missing :disabled guard on inactive webdav fieldset")
+	}
+	nsRaw, _ := templateFiles.ReadFile("templates/partials/notification_settings.html")
+	if strings.Contains(string(nsRaw), `value="Mechanical"`) || !strings.Contains(string(nsRaw), `value="mechanical"`) {
+		t.Errorf("notification_settings.html must use lowercase value=\"mechanical\"")
+	}
+	dpRaw, _ := templateFiles.ReadFile("templates/modals/dataset_props.html")
+	if !strings.Contains(string(dpRaw), `:disabled="datasetProps.isZvol"`) {
+		t.Errorf("dataset_props.html must hide/disable quota input when datasetProps.isZvol is true")
+	}
+	layRaw, _ := templateFiles.ReadFile("templates/layout.html")
+	if strings.Contains(string(layRaw), `normalizedSrc = '/mnt' + normalizedSrc`) {
+		t.Errorf("layout.html openEditCloudSync must not blindly prepend /mnt to non-/mnt paths")
+	}
+}
+

@@ -26,7 +26,7 @@
 {{end}}
 {{end}}
 
-<div id="disks-container" hx-get="/ui/partials/disks" hx-trigger="every 10s [currentTab === 'disks' && !document.hidden], diskUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
+<div id="disks-container" hx-get="/ui/partials/disks" hx-trigger="every 10s [currentTab === 'disks' && !document.hidden], nasRefresh, diskUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
   <!-- Disks Table View (TrueNAS Schema) -->
   <div class="table-card" style="background: #141414; border: 1px solid #262626; border-radius: 4px; overflow: hidden;">
     <div class="table-responsive">
@@ -55,7 +55,7 @@
             <td style="padding: 0.75rem 1rem;">
               <div style="display: flex; align-items: center; gap: 0.5rem;">
                 <span class="font-mono text-white" style="cursor: pointer; font-weight: 600;" @click="toggleDisk('{{$d.Name}}')">{{$d.Name}}</span>
-                <span class="badge-status {{if or (eq $d.State "STANDBY") (eq $d.State "SLEEP")}}slate{{else if eq $d.State "ACTIVE"}}green{{else}}amber{{end}}" style="font-size: 0.65rem; padding: 0.1rem 0.4rem;">{{$d.State}}</span>
+                <span class="badge-status {{if isDiskSleeping $d.State}}slate{{else if eq (upper (printf "%v" $d.State)) "ACTIVE"}}green{{else}}amber{{end}}" style="font-size: 0.65rem; padding: 0.1rem 0.4rem;">{{$d.State}}</span>
               </div>
             </td>
             <td style="padding: 0.75rem 1rem;">
@@ -79,7 +79,7 @@
                 </form>
                 <button type="button" class="btn btn-secondary btn-sm"
                         title="Force Standby (0W) now"
-                        {{if or (eq $d.State "STANDBY") (eq $d.State "SLEEP")}}disabled{{end}}
+                        {{if isDiskSleeping $d.State}}disabled{{end}}
                         hx-post="/ui/actions/disks/standby" hx-vals='{"path": "{{if $d.ByIDPath}}{{$d.ByIDPath}}{{else}}{{$d.Path}}{{end}}"}' hx-target="#disks-container" hx-swap="outerHTML">
                   Standby
                 </button>
@@ -137,8 +137,8 @@
                 </div>
                 <div>
                   <div class="text-dim" style="font-size: 0.72rem; margin-bottom: 0.2rem;">Temperature:</div>
-                  <div class="{{if lt $d.TemperatureC 0}}text-dim{{else if gt $d.TemperatureC 45}}text-red{{else}}text-green{{end}} font-mono">
-                    {{if lt $d.TemperatureC 0}}-- &deg;C (Standby/Sleep){{else}}{{$d.TemperatureC}} &deg;C{{end}}
+                  <div class="{{if or (isDiskSleeping $d.State) (lte $d.TemperatureC 0)}}text-dim{{else if gt $d.TemperatureC 45}}text-red{{else}}text-green{{end}} font-mono">
+                    {{if isDiskSleeping $d.State}}-- &deg;C (Standby/Sleep){{else if lte $d.TemperatureC 0}}--{{else}}{{$d.TemperatureC}} &deg;C{{end}}
                   </div>
                 </div>
                 <div>
@@ -198,17 +198,17 @@
               <!-- Quick Action Toolbar inside expanded row -->
               <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1.25rem; padding-top: 0.75rem; border-top: 1px solid rgba(255, 255, 255, 0.08); align-items: center; justify-content: flex-end;">
                 <button type="button" class="btn btn-secondary btn-sm"
-                        {{if or (eq $d.State "STANDBY") (eq $d.State "SLEEP") (eq $d.State "SLEEPING")}}disabled title="Disk is sleeping"{{end}}
+                        {{if isDiskSleeping $d.State}}disabled title="Disk is sleeping"{{end}}
                         hx-post="/ui/actions/disks/smart-test" hx-vals='{"path": "{{$d.Path}}", "type": "short"}' hx-target="#disks-container" hx-swap="outerHTML">
                   SMART Short Test
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm"
-                        {{if or (eq $d.State "STANDBY") (eq $d.State "SLEEP") (eq $d.State "SLEEPING")}}disabled title="Disk is sleeping"{{end}}
+                        {{if isDiskSleeping $d.State}}disabled title="Disk is sleeping"{{end}}
                         hx-post="/ui/actions/disks/smart-test" hx-vals='{"path": "{{$d.Path}}", "type": "long"}' hx-target="#disks-container" hx-swap="outerHTML">
                   SMART Long Test
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm"
-                        {{if or (eq $d.State "STANDBY") (eq $d.State "SLEEP") (eq $d.State "SLEEPING")}}disabled title="Disk is already in standby"{{end}}
+                        {{if isDiskSleeping $d.State}}disabled title="Disk is already in standby"{{end}}
                         hx-post="/ui/actions/disks/standby" hx-vals='{"path": "{{$d.Path}}"}' hx-target="#disks-container" hx-swap="outerHTML">
                   Force Standby (0W)
                 </button>

@@ -326,13 +326,21 @@ func funcMap() template.FuncMap {
 		},
 		"safeTempC": func(v interface{}) int {
 			if v == nil {
-				return 35
+				return 0
 			}
 			t := int(toFloat64(v))
 			if t <= 0 {
-				return 35
+				return 0
 			}
 			return t
+		},
+		"isDiskSleeping": func(state interface{}) bool {
+			s := strings.ToUpper(strings.TrimSpace(fmt.Sprint(state)))
+			return s == "STANDBY" || s == "SLEEP" || s == "SLEEPING"
+		},
+		"hasValidMountpoint": func(mp string) bool {
+			m := strings.TrimSpace(mp)
+			return m != "" && m != "none" && m != "legacy" && m != "-" && strings.HasPrefix(m, "/")
 		},
 		"lower":     strings.ToLower,
 		"upper":     strings.ToUpper,

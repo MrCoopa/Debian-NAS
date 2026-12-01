@@ -1,5 +1,5 @@
 {{$arc := .System.ZfsArc}}
-<div id="arc-telemetry-strip" hx-get="/ui/partials/arc-stats" hx-trigger="every 5s [currentTab === 'system' && !document.hidden], arcUpdate from:body, nasRefresh from:body" hx-swap="outerHTML" style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--fn-border-main); background: rgba(0, 0, 0, 0.16);">
+<div id="arc-telemetry-strip" hx-get="/ui/partials/arc-stats" hx-trigger="every 5s [currentTab === 'system' && !document.hidden], nasRefresh, arcUpdate from:body" hx-swap="outerHTML" style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--fn-border-main); background: rgba(0, 0, 0, 0.16);">
   <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 1rem; margin-bottom: 0.9rem;">
     <div>
       <span class="text-dim" style="display: block; font-size: 0.72rem; margin-bottom: 0.2rem;">Active ARC Usage</span>

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -31,42 +32,43 @@ const (
 )
 
 type DiskInfo struct {
-	Name                   string    `json:"name"`                     // e.g. "sda"
-	Device                 string    `json:"device"`                   // alias for name or dev path
-	Path                   string    `json:"path"`                     // e.g. "/dev/sda"
-	ByIDPath               string    `json:"by_id_path"`               // e.g. "/dev/disk/by-id/ata-WDC_WD40EFRX..."
-	Vendor                 string    `json:"vendor"`                   // e.g. "WDC", "Seagate", "Samsung"
-	Model                  string    `json:"model"`                    // e.g. "WDC WD40EFRX-68N32N0"
-	Serial                 string    `json:"serial"`                   // e.g. "WD-WCC7K1234567"
-	SizeBytes              uint64    `json:"size_bytes"`               // e.g. 4000787030016
-	SizeHuman              string    `json:"size_human"`               // e.g. "3.64 TB"
-	IsRotational           bool      `json:"is_rotational"`            // true = HDD, false = SSD/NVMe
-	State                  DiskState `json:"state"`                    // ACTIVE, STANDBY, SLEEPING
-	PowerState             string    `json:"power_state"`              // ACTIVE, STANDBY, SLEEP
-	TemperatureC           int       `json:"temperature_c"`            // -1 if sleeping
-	SpindownSeconds        int       `json:"spindown_seconds"`         // configured timeout
-	SpindownTimeoutSeconds int       `json:"spindown_timeout_seconds"` // alias for frontend drawer
-	ZfsPool                string    `json:"zfs_pool"`                 // pool name if in use
-	Pool                   string    `json:"pool"`                     // alias for zfs_pool
-	Slot                   int       `json:"slot"`                     // Physical chassis bay slot (1..X)
-	Enclosure              string    `json:"enclosure"`                // e.g. "Bay 01 (Front)"
-	BusType                string    `json:"bus_type"`                 // SATA 6Gb/s, SAS 12Gb/s, NVMe PCIe 4.0
-	SmartStatus            string    `json:"smart_status"`             // PASSED, WARNING, STANDBY
-	SmartLastTest          string    `json:"smart_last_test"`          // Last self-test status
-	PowerOnHours           int       `json:"power_on_hours"`           // e.g. 14200
-	ReallocatedSectors     int       `json:"reallocated_sectors"`      // 0
-	PendingSectors         int       `json:"pending_sectors"`          // 0
-	LocateLed              bool      `json:"locate_led"`               // LED blinking
-	VdevType               string    `json:"vdev_type"`                // mirror-0, raidz1, single, unassigned
-	AdvPowerManagement     string    `json:"adv_power_management"`     // "Disabled", "128", etc.
-	HasAPM                 bool      `json:"has_apm"`                  // true if APM supported
-	HasEPC                 bool      `json:"has_epc"`                  // true if Extended Power Conditions (EPC) supported
-	ExtendedPowerConditions string   `json:"extended_power_conditions"` // "Disabled", "Enabled", "Default"
-	EPCStatus              string    `json:"epc_status"`               // "Supported", "Enabled", "Not Supported"
+	Name                    string    `json:"name"`                      // e.g. "sda"
+	Device                  string    `json:"device"`                    // alias for name or dev path
+	Path                    string    `json:"path"`                      // e.g. "/dev/sda"
+	ByIDPath                string    `json:"by_id_path"`                // e.g. "/dev/disk/by-id/ata-WDC_WD40EFRX..."
+	Vendor                  string    `json:"vendor"`                    // e.g. "WDC", "Seagate", "Samsung"
+	Model                   string    `json:"model"`                     // e.g. "WDC WD40EFRX-68N32N0"
+	Serial                  string    `json:"serial"`                    // e.g. "WD-WCC7K1234567"
+	SizeBytes               uint64    `json:"size_bytes"`                // e.g. 4000787030016
+	SizeHuman               string    `json:"size_human"`                // e.g. "3.64 TB"
+	IsRotational            bool      `json:"is_rotational"`             // true = HDD, false = SSD/NVMe
+	State                   DiskState `json:"state"`                     // ACTIVE, STANDBY, SLEEPING
+	PowerState              string    `json:"power_state"`               // ACTIVE, STANDBY, SLEEP
+	TemperatureC            int       `json:"temperature_c"`             // -1 if sleeping
+	SpindownSeconds         int       `json:"spindown_seconds"`          // configured timeout
+	SpindownTimeoutSeconds  int       `json:"spindown_timeout_seconds"`  // alias for frontend drawer
+	ZfsPool                 string    `json:"zfs_pool"`                  // pool name if in use
+	Pool                    string    `json:"pool"`                      // alias for zfs_pool
+	Slot                    int       `json:"slot"`                      // Physical chassis bay slot (1..X)
+	Enclosure               string    `json:"enclosure"`                 // e.g. "Bay 01 (Front)"
+	BusType                 string    `json:"bus_type"`                  // SATA 6Gb/s, SAS 12Gb/s, NVMe PCIe 4.0
+	SmartStatus             string    `json:"smart_status"`              // PASSED, WARNING, STANDBY
+	SmartLastTest           string    `json:"smart_last_test"`           // Last self-test status
+	PowerOnHours            int       `json:"power_on_hours"`            // e.g. 14200
+	ReallocatedSectors      int       `json:"reallocated_sectors"`       // 0
+	PendingSectors          int       `json:"pending_sectors"`           // 0
+	LocateLed               bool      `json:"locate_led"`                // LED blinking
+	VdevType                string    `json:"vdev_type"`                 // mirror-0, raidz1, single, unassigned
+	AdvPowerManagement      string    `json:"adv_power_management"`      // "Disabled", "128", etc.
+	HasAPM                  bool      `json:"has_apm"`                   // true if APM supported
+	HasEPC                  bool      `json:"has_epc"`                   // true if Extended Power Conditions (EPC) supported
+	ExtendedPowerConditions string    `json:"extended_power_conditions"` // "Disabled", "Enabled", "Default"
+	EPCStatus               string    `json:"epc_status"`                // "Supported", "Enabled", "Not Supported"
 	IsSystemDisk            bool      `json:"is_system_disk"`            // true = contains OS mount (/ or /boot)
 	LastIOStats             string    `json:"-"`                         // snapshot of /sys/block/<name>/stat to prevent waking standby drives
 	LastWakeTime            time.Time `json:"-"`                         // timestamp when drive transitioned from standby/sleep to active
 	pendingHardwareSync     bool      `json:"-"`                         // true if saved APM/EPC/Spindown was deferred while disk was sleeping
+	apmProbed               bool      `json:"-"`                         // true once hardware APM has been probed
 	LastStateCheck          time.Time `json:"last_state_check"`
 	LastSmartCheck          time.Time `json:"-"`
 }
@@ -171,6 +173,9 @@ func NormalizeAPMLevel(raw string) (displayVal string, hdparmArg string, err err
 type Manager struct {
 	mu               sync.RWMutex
 	pollMu           sync.Mutex
+	hdIdleMu         sync.Mutex
+	smartModeMu      sync.RWMutex
+	smartDevModes    map[string]string
 	mockMode         bool
 	cachedDisks      map[string]*DiskInfo
 	savedConfigs     map[string]DiskPowerConfig
@@ -182,12 +187,13 @@ type Manager struct {
 
 func NewManager(mockMode bool, hdIdleConfig string) *Manager {
 	m := &Manager{
-		mockMode:     mockMode,
-		cachedDisks:  make(map[string]*DiskInfo),
-		savedConfigs: make(map[string]DiskPowerConfig),
-		smartSerials: make(map[string]string),
-		hdIdleConfig: hdIdleConfig,
-		configPath:   "/etc/nas/disks.json",
+		mockMode:      mockMode,
+		cachedDisks:   make(map[string]*DiskInfo),
+		savedConfigs:  make(map[string]DiskPowerConfig),
+		smartSerials:  make(map[string]string),
+		smartDevModes: make(map[string]string),
+		hdIdleConfig:  hdIdleConfig,
+		configPath:    "/etc/nas/disks.json",
 	}
 
 	if m.mockMode {
@@ -623,7 +629,7 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 	sysMap := m.buildSystemDiskMap()
 	seen := make(map[string]bool)
 	var disks []*DiskInfo
-	upgradedLegacy := false
+	anyUpgraded := false
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -632,6 +638,7 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			continue
 		}
 		seen[name] = true
+		diskUpgraded := false
 
 		sysPath := filepath.Join(blockDir, name)
 
@@ -679,9 +686,8 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		devPath := "/dev/" + name
 		byID := byIDMap[name]
 		partUUID := partUUIDMap[name]
-		if byID == "" && partUUID != "" {
-			byID = "/dev/disk/by-partuuid/" + partUUID
-		}
+		// Never assign /dev/disk/by-partuuid/... (partition 1) to ByIDPath;
+		// partUUID is passed to resolveDiskSerial for persistent serial:<partUUID> identity matching instead.
 		if byID == "" {
 			byID = devPath
 		}
@@ -694,6 +700,8 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		pending := 0
 		smartStatus := "PASSED (Standby Safe)"
 		smartLastTest := ""
+		smartSerial := ""
+		var lastSmartCheck time.Time
 		curIOStat := readBlockDevStat(name)
 		lastIOStat := ""
 
@@ -701,34 +709,66 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		hasExisting := existing != nil
 		if hasExisting {
 			lastIOStat = existing.LastIOStats
+			lastSmartCheck = existing.LastSmartCheck
 		}
 
 		if hasExisting && (existing.State == StateStandby || existing.State == StateSleep) && curIOStat != "" && lastIOStat != "" && curIOStat == lastIOStat && !hasBlockIOInFlight(curIOStat) {
 			// Zero block I/O has occurred since the disk went to standby.
-			// Never ping hardware with smartctl or hdparm, preserve sleeping state!
+			// Never ping hardware with smartctl or hdparm, preserve sleeping state and last SMART health!
 			state = existing.State
 			temp = -1
 			smartStatus = existing.SmartStatus
 			smartLastTest = existing.SmartLastTest
 			powerHours = existing.PowerOnHours
+			realloc = existing.ReallocatedSectors
+			pending = existing.PendingSectors
+			lastSmartCheck = existing.LastSmartCheck
 		} else if rotational {
 			state = m.checkStandbySafe(devPath)
 			if state == StateActive {
-				temp, powerHours, realloc, pending, smartStatus, smartLastTest = m.readSmartAttributesSafe(devPath)
+				if t, h, r, p, st, lt, sn, ok := m.readSmartAttributesSafe(devPath); ok {
+					temp, powerHours, realloc, pending, smartStatus, smartLastTest, smartSerial = t, h, r, p, st, lt, sn
+					lastSmartCheck = time.Now()
+				} else if hasExisting {
+					powerHours = existing.PowerOnHours
+					realloc = existing.ReallocatedSectors
+					pending = existing.PendingSectors
+					smartStatus = existing.SmartStatus
+					smartLastTest = existing.SmartLastTest
+				}
+			} else if hasExisting {
+				powerHours = existing.PowerOnHours
+				realloc = existing.ReallocatedSectors
+				pending = existing.PendingSectors
+				smartStatus = existing.SmartStatus
+				smartLastTest = existing.SmartLastTest
 			}
 			if curIOStat != "" {
 				lastIOStat = curIOStat
 			}
 		} else {
 			state = StateActive
-			temp, powerHours, realloc, pending, smartStatus, smartLastTest = m.readSmartAttributesSafe(devPath)
+			if t, h, r, p, st, lt, sn, ok := m.readSmartAttributesSafe(devPath); ok {
+				temp, powerHours, realloc, pending, smartStatus, smartLastTest, smartSerial = t, h, r, p, st, lt, sn
+				lastSmartCheck = time.Now()
+			} else if hasExisting {
+				powerHours = existing.PowerOnHours
+				realloc = existing.ReallocatedSectors
+				pending = existing.PendingSectors
+				smartStatus = existing.SmartStatus
+				smartLastTest = existing.SmartLastTest
+			}
 			if curIOStat != "" {
 				lastIOStat = curIOStat
 			}
 		}
 
-		smartSerial := ""
-		if m.smartSerials != nil {
+		if smartSerial != "" {
+			if m.smartSerials == nil {
+				m.smartSerials = make(map[string]string)
+			}
+			m.smartSerials[devPath] = smartSerial
+		} else if m.smartSerials != nil {
 			smartSerial = m.smartSerials[devPath]
 		}
 		if smartSerial == "" && hasExisting && existing.Serial != "" {
@@ -754,6 +794,7 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 		advPowerMgmt := "Disabled"
 		epcMode := "Disabled"
 		locateLed := false
+		apmProbed := false
 		var lastWakeTime time.Time
 		var pendingHwSync bool
 		if saved, ok := m.lookupSavedConfigLocked(name, byID, serial); ok {
@@ -762,22 +803,26 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			}
 			if saved.AdvPowerManagement != "" {
 				advPowerMgmt = saved.AdvPowerManagement
+				apmProbed = true
 			}
 			if saved.ExtendedPowerConditions != "" {
 				epcMode = saved.ExtendedPowerConditions
 			}
 			// If this entry was previously stored under a bare sdX name or lacked ByID/Serial, upgrade it in-place
 			if (isPersistentByID(byID) && saved.ByIDPath != byID) || (serial != "" && saved.Serial != serial) || saved.Name != name {
-				upgradedLegacy = true
+				diskUpgraded = true
+				anyUpgraded = true
 			}
 		} else if hasExisting {
 			if existing.SpindownSeconds >= 0 {
 				spindownSec = existing.SpindownSeconds
 			}
-			if existing.AdvPowerManagement != "" {
+			apmProbed = existing.apmProbed
+			if existing.apmProbed && existing.AdvPowerManagement != "" {
 				advPowerMgmt = existing.AdvPowerManagement
 			} else if rotational && state == StateActive {
 				advPowerMgmt = m.readHardwareAPMSafe(devPath)
+				apmProbed = true
 			}
 			if existing.ExtendedPowerConditions != "" {
 				epcMode = existing.ExtendedPowerConditions
@@ -788,6 +833,7 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			}
 		} else if rotational && state == StateActive {
 			advPowerMgmt = m.readHardwareAPMSafe(devPath)
+			apmProbed = true
 		}
 		if hasExisting {
 			locateLed = existing.LocateLed
@@ -842,13 +888,15 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			LastIOStats:             lastIOStat,
 			LastWakeTime:            lastWakeTime,
 			pendingHardwareSync:     pendingHwSync,
+			apmProbed:               apmProbed,
 			LastStateCheck:          time.Now(),
+			LastSmartCheck:          lastSmartCheck,
 		}
 		syncDiskFields(disk)
 
 		m.cachedDisks[name] = disk
 		disks = append(disks, cloneDiskInfo(disk))
-		if upgradedLegacy {
+		if diskUpgraded {
 			m.recordSavedConfigLocked(disk)
 		}
 	}
@@ -858,7 +906,7 @@ func (m *Manager) scanLinuxDisks() ([]*DiskInfo, error) {
 			delete(m.cachedDisks, name)
 		}
 	}
-	if upgradedLegacy && (!m.mockMode || m.customConfigPath) {
+	if anyUpgraded && (!m.mockMode || m.customConfigPath) {
 		m.saveDiskConfigLocked()
 	}
 
@@ -930,8 +978,11 @@ func parseSmartctlStandbyOutput(out []byte, exitCode int, runErr error) (DiskSta
 	}
 	openFailed := strings.Contains(lower, "unable to detect device type") ||
 		strings.Contains(lower, "open device:") ||
-		strings.Contains(lower, "specify device type with the -d option")
-	if exitCode == 2 && !openFailed {
+		strings.Contains(lower, "specify device type with the -d option") ||
+		strings.Contains(lower, "permission denied") ||
+		strings.Contains(lower, "no such file") ||
+		strings.Contains(lower, "inappropriate ioctl")
+	if exitCode == 2 && !openFailed && strings.Contains(lower, "exit(2)") {
 		return StateStandby, true
 	}
 	if runErr == nil && !openFailed && len(out) > 0 {
@@ -951,10 +1002,41 @@ func parseSmartctlStandbyOutput(out []byte, exitCode int, runErr error) (DiskSta
 	return StateUnknown, false
 }
 
+func (m *Manager) getSmartDevMode(devPath string) string {
+	m.smartModeMu.RLock()
+	mode := m.smartDevModes[devPath]
+	m.smartModeMu.RUnlock()
+	return mode
+}
+
+func (m *Manager) setSmartDevMode(devPath, mode string) {
+	m.smartModeMu.Lock()
+	if m.smartDevModes == nil {
+		m.smartDevModes = make(map[string]string)
+	}
+	m.smartDevModes[devPath] = mode
+	m.smartModeMu.Unlock()
+}
+
 // checkStandbySafe queries drive status without spinning up sleeping HDDs.
 // It prioritizes smartctl with '-n standby' because 'hdparm -C' sends ATA CHECK POWER MODE,
 // which causes a mandatory spin-up on Western Digital and SAS drive firmwares.
 func (m *Manager) checkStandbySafe(devPath string) DiskState {
+	cachedMode := m.getSmartDevMode(devPath)
+	if cachedMode == "sat" {
+		satCtx, satCancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer satCancel()
+		satCmd := exec.CommandContext(satCtx, "smartctl", "-d", "sat", "-n", "standby", "-i", devPath)
+		satOut, satErr := satCmd.CombinedOutput()
+		satExit := 0
+		if satCmd.ProcessState != nil {
+			satExit = satCmd.ProcessState.ExitCode()
+		}
+		if state, ok := parseSmartctlStandbyOutput(satOut, satExit, satErr); ok {
+			return state
+		}
+	}
+
 	sCtx, sCancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer sCancel()
 	smartCmd := exec.CommandContext(sCtx, "smartctl", "-n", "standby", "-i", devPath)
@@ -964,6 +1046,7 @@ func (m *Manager) checkStandbySafe(devPath string) DiskState {
 		exitCode = smartCmd.ProcessState.ExitCode()
 	}
 	if state, ok := parseSmartctlStandbyOutput(smartOut, exitCode, smartErr); ok {
+		m.setSmartDevMode(devPath, "auto")
 		return state
 	}
 
@@ -978,6 +1061,7 @@ func (m *Manager) checkStandbySafe(devPath string) DiskState {
 			satExit = satCmd.ProcessState.ExitCode()
 		}
 		if state, ok := parseSmartctlStandbyOutput(satOut, satExit, satErr); ok {
+			m.setSmartDevMode(devPath, "sat")
 			return state
 		}
 		return StateUnknown
@@ -1003,26 +1087,19 @@ func (m *Manager) checkStandbySafe(devPath string) DiskState {
 	return StateUnknown
 }
 
-// readSmartAttributesSafe reads SMART attributes (ATA, NVMe, SAS) without spinning up sleeping drives
-func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, realloc, pending int, status, lastTest string) {
+func parseSmartAttributesOutput(out []byte) (temp, powerOnHours, realloc, pending int, status, lastTest, serial string, ok bool) {
 	temp = -1
-	status = "PASSED"
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "smartctl", "-n", "standby", "-a", devPath)
-	out, _ := cmd.Output()
-	outLower := strings.ToLower(string(out))
-	if len(out) == 0 || strings.Contains(outLower, "unable to detect device type") || strings.Contains(outLower, "specify device type") {
-		satCtx, satCancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer satCancel()
-		satCmd := exec.CommandContext(satCtx, "smartctl", "-d", "sat", "-n", "standby", "-a", devPath)
-		if satOut, _ := satCmd.Output(); len(satOut) > 0 {
-			out = satOut
-		}
-	}
 	if len(out) == 0 {
-		return
+		return temp, 0, 0, 0, "", "", "", false
 	}
+	lowerAll := strings.ToLower(string(out))
+	if strings.Contains(lowerAll, "device is in standby") || strings.Contains(lowerAll, "device is in sleep") ||
+		strings.Contains(lowerAll, "unable to detect device type") || strings.Contains(lowerAll, "open device:") {
+		return temp, 0, 0, 0, "", "", "", false
+	}
+
+	status = "PASSED"
+	parsedAny := false
 	scanner := bufio.NewScanner(bytes.NewReader(out))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -1030,19 +1107,22 @@ func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, r
 
 		// Check overall health assessment
 		if strings.Contains(lower, "overall-health self-assessment test result:") || strings.Contains(lower, "smart health status:") {
+			parsedAny = true
 			if strings.Contains(lower, "failed") {
 				status = "FAILED"
 			} else if strings.Contains(lower, "passed") || strings.Contains(lower, "ok") {
-				status = "PASSED"
+				if status != "FAILED" {
+					status = "PASSED"
+				}
 			}
 		}
 
-		// Capture hardware Serial Number from smartctl output (never wakes sleeping drives since -n standby is used)
+		// Capture hardware Serial Number from smartctl output (returned to caller; never mutates shared map unlocked)
 		if strings.HasPrefix(lower, "serial number:") {
 			if idx := strings.Index(line, ":"); idx >= 0 {
-				sn := strings.TrimSpace(line[idx+1:])
-				if sn != "" && m.smartSerials != nil {
-					m.smartSerials[devPath] = sn
+				if sn := strings.TrimSpace(line[idx+1:]); sn != "" {
+					serial = sn
+					parsedAny = true
 				}
 			}
 		}
@@ -1053,6 +1133,7 @@ func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, r
 			for _, p := range parts {
 				if v, err := strconv.Atoi(strings.Trim(p, ",")); err == nil && v > 0 && v < 120 {
 					temp = v
+					parsedAny = true
 					break
 				}
 			}
@@ -1065,6 +1146,7 @@ func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, r
 				cleanNum := strings.ReplaceAll(strings.ReplaceAll(parts[len(parts)-1], ",", ""), ".", "")
 				if v, err := strconv.Atoi(cleanNum); err == nil && v >= 0 {
 					powerOnHours = v
+					parsedAny = true
 				}
 			}
 		}
@@ -1072,8 +1154,10 @@ func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, r
 		// Check self-test execution status
 		if strings.Contains(lower, "self-test routine in progress") || strings.Contains(lower, "of test remaining") {
 			lastTest = "Self-test in progress"
+			parsedAny = true
 		} else if strings.HasPrefix(line, "# 1") && lastTest == "" {
 			lastTest = strings.TrimSpace(strings.TrimPrefix(line, "# 1"))
+			parsedAny = true
 		}
 
 		// Parse ATA Attribute table (IDs 5, 9, 190/194, 197)
@@ -1084,6 +1168,7 @@ func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, r
 			if err1 != nil || err2 != nil {
 				continue
 			}
+			parsedAny = true
 			switch id {
 			case 5: // Reallocated_Sector_Ct
 				realloc = val
@@ -1098,10 +1183,42 @@ func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, r
 			}
 		}
 	}
-	if realloc > 0 || pending > 0 {
+	if !parsedAny {
+		return -1, 0, 0, 0, "", "", "", false
+	}
+	// Never downgrade FAILED to WARNING!
+	if status != "FAILED" && (realloc > 0 || pending > 0) {
 		status = "WARNING (Sector Errors)"
 	}
-	return
+	return temp, powerOnHours, realloc, pending, status, lastTest, serial, true
+}
+
+// readSmartAttributesSafe reads SMART attributes (ATA, NVMe, SAS) without spinning up sleeping drives
+func (m *Manager) readSmartAttributesSafe(devPath string) (temp, powerOnHours, realloc, pending int, status, lastTest, serial string, ok bool) {
+	cachedMode := m.getSmartDevMode(devPath)
+	var out []byte
+	if cachedMode == "sat" {
+		satCtx, satCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer satCancel()
+		satCmd := exec.CommandContext(satCtx, "smartctl", "-d", "sat", "-n", "standby", "-a", devPath)
+		out, _ = satCmd.Output()
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "smartctl", "-n", "standby", "-a", devPath)
+		out, _ = cmd.Output()
+		outLower := strings.ToLower(string(out))
+		if len(out) == 0 || strings.Contains(outLower, "unable to detect device type") || strings.Contains(outLower, "specify device type") {
+			satCtx, satCancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer satCancel()
+			satCmd := exec.CommandContext(satCtx, "smartctl", "-d", "sat", "-n", "standby", "-a", devPath)
+			if satOut, _ := satCmd.Output(); len(satOut) > 0 {
+				out = satOut
+				m.setSmartDevMode(devPath, "sat")
+			}
+		}
+	}
+	return parseSmartAttributesOutput(out)
 }
 
 func (m *Manager) findDiskLocked(devPath string) *DiskInfo {
@@ -1126,29 +1243,33 @@ func (m *Manager) findDiskLocked(devPath string) *DiskInfo {
 
 // TriggerSmartTest triggers a short or long SMART self-test
 func (m *Manager) TriggerSmartTest(devPath, testType string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if testType != "short" && testType != "long" {
 		testType = "short"
 	}
 
+	m.mu.Lock()
 	target := m.findDiskLocked(devPath)
 	if target == nil {
+		m.mu.Unlock()
 		return fmt.Errorf("disk %s not found", devPath)
 	}
+	diskName := target.Name
 	diskPath := target.Path
 
 	if m.mockMode {
 		target.SmartStatus = fmt.Sprintf("TESTING (%s Self-Test running...)", strings.ToUpper(testType))
-		go func(d *DiskInfo) {
+		m.mu.Unlock()
+		go func(name string) {
 			time.Sleep(4 * time.Second)
 			m.mu.Lock()
-			d.SmartStatus = "PASSED (Self-Test Completed 100%)"
+			if d, ok := m.cachedDisks[name]; ok {
+				d.SmartStatus = "PASSED (Self-Test Completed 100%)"
+			}
 			m.mu.Unlock()
-		}(target)
+		}(diskName)
 		return nil
 	}
+	m.mu.Unlock()
 
 	if err := validate.DevicePath(diskPath); err != nil {
 		return fmt.Errorf("invalid disk device path: %w", err)
@@ -1173,15 +1294,19 @@ func (m *Manager) TriggerSmartTest(devPath, testType string) error {
 		}
 	}
 
-	target.SmartStatus = fmt.Sprintf("TESTING (%s Self-Test running...)", strings.ToUpper(testType))
-	target.SmartLastTest = fmt.Sprintf("%s self-test running", testType)
-	target.LastStateCheck = time.Now()
+	m.mu.Lock()
+	if d, ok := m.cachedDisks[diskName]; ok {
+		d.SmartStatus = fmt.Sprintf("TESTING (%s Self-Test running...)", strings.ToUpper(testType))
+		d.SmartLastTest = fmt.Sprintf("%s self-test running", testType)
+		d.LastStateCheck = time.Now()
+	}
+	m.mu.Unlock()
 	return nil
 }
 
 // readTemperatureSafe uses smartctl with '-n standby' so it exits with code 2 if disk is sleeping!
 func (m *Manager) readTemperatureSafe(devPath string) int {
-	t, _, _, _, _, _ := m.readSmartAttributesSafe(devPath)
+	t, _, _, _, _, _, _, _ := m.readSmartAttributesSafe(devPath)
 	return t
 }
 
@@ -1225,26 +1350,34 @@ func (m *Manager) SetSpindown(devPath string, seconds int) error {
 		return fmt.Errorf("spindown timeout must be >= 0 (got %d)", seconds)
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	m.mu.RLock()
 	target := m.findDiskLocked(devPath)
 	if target == nil {
+		m.mu.RUnlock()
 		return fmt.Errorf("disk %s not found", devPath)
 	}
+	diskName := target.Name
 	diskPath := target.Path
+	isMock := m.mockMode
+	m.mu.RUnlock()
 
-	if !m.mockMode {
+	if !isMock {
 		if err := validate.DevicePath(diskPath); err != nil {
 			return fmt.Errorf("invalid disk device path: %w", err)
 		}
 		hdErr := applyHardwareSpindown(diskPath, seconds)
 		hasHdIdle := m.hasHdIdleConfig()
-		if hdErr != nil && seconds > 0 && !hasHdIdle {
+		if hdErr != nil && !hasHdIdle {
 			return hdErr
 		}
 	}
 
+	m.mu.Lock()
+	target = m.cachedDisks[diskName]
+	if target == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("disk %s no longer present", devPath)
+	}
 	target.SpindownSeconds = seconds
 	target.SpindownTimeoutSeconds = seconds
 	target.LastStateCheck = time.Now()
@@ -1255,6 +1388,7 @@ func (m *Manager) SetSpindown(devPath string, seconds int) error {
 	if !m.mockMode {
 		m.syncHdIdleConfigLocked()
 	}
+	m.mu.Unlock()
 	return nil
 }
 
@@ -1265,16 +1399,18 @@ func (m *Manager) SetAPM(devPath string, level string) error {
 		return err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	m.mu.RLock()
 	target := m.findDiskLocked(devPath)
 	if target == nil {
+		m.mu.RUnlock()
 		return fmt.Errorf("disk %s not found", devPath)
 	}
+	diskName := target.Name
 	diskPath := target.Path
+	isMock := m.mockMode
+	m.mu.RUnlock()
 
-	if !m.mockMode {
+	if !isMock {
 		if err := validate.DevicePath(diskPath); err != nil {
 			return fmt.Errorf("invalid disk device path: %w", err)
 		}
@@ -1286,12 +1422,20 @@ func (m *Manager) SetAPM(devPath string, level string) error {
 		}
 	}
 
+	m.mu.Lock()
+	target = m.cachedDisks[diskName]
+	if target == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("disk %s no longer present", devPath)
+	}
 	target.AdvPowerManagement = displayVal
+	target.apmProbed = true
 	target.LastStateCheck = time.Now()
 	m.recordSavedConfigLocked(target)
 	if !m.mockMode || m.customConfigPath {
 		m.saveDiskConfigLocked()
 	}
+	m.mu.Unlock()
 	return nil
 }
 
@@ -1302,26 +1446,38 @@ func (m *Manager) SetEPC(devPath string, mode string) error {
 		return err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	m.mu.RLock()
 	target := m.findDiskLocked(devPath)
 	if target == nil {
+		m.mu.RUnlock()
 		return fmt.Errorf("disk %s not found", devPath)
 	}
+	diskName := target.Name
 	diskPath := target.Path
+	isMock := m.mockMode
+	m.mu.RUnlock()
 
-	if !m.mockMode {
+	if !isMock {
 		if err := validate.DevicePath(diskPath); err != nil {
 			return fmt.Errorf("invalid disk device path: %w", err)
 		}
 		if normMode == "Disabled" {
-			_ = applyHardwareEPC(diskPath, true)
+			if epcErr := applyHardwareEPC(diskPath, true); epcErr != nil {
+				return epcErr
+			}
 		} else if normMode == "Enabled" {
-			_ = applyHardwareEPC(diskPath, false)
+			if epcErr := applyHardwareEPC(diskPath, false); epcErr != nil {
+				return epcErr
+			}
 		}
 	}
 
+	m.mu.Lock()
+	target = m.cachedDisks[diskName]
+	if target == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("disk %s no longer present", devPath)
+	}
 	target.ExtendedPowerConditions = normMode
 	target.EPCStatus = normMode
 	target.LastStateCheck = time.Now()
@@ -1329,21 +1485,24 @@ func (m *Manager) SetEPC(devPath string, mode string) error {
 	if !m.mockMode || m.customConfigPath {
 		m.saveDiskConfigLocked()
 	}
+	m.mu.Unlock()
 	return nil
 }
 
 // ForceStandby immediately puts a drive into standby
 func (m *Manager) ForceStandby(devPath string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	m.mu.RLock()
 	target := m.findDiskLocked(devPath)
 	if target == nil {
+		m.mu.RUnlock()
 		return fmt.Errorf("disk %s not found", devPath)
 	}
+	diskName := target.Name
 	diskPath := target.Path
+	isMock := m.mockMode
+	m.mu.RUnlock()
 
-	if !m.mockMode {
+	if !isMock {
 		if err := validate.DevicePath(diskPath); err != nil {
 			return fmt.Errorf("invalid disk device path: %w", err)
 		}
@@ -1371,29 +1530,35 @@ func (m *Manager) ForceStandby(devPath string) error {
 		}
 	}
 
-	target.State = StateStandby
-	target.PowerState = "STANDBY"
-	target.TemperatureC = -1
-	target.LastIOStats = readBlockDevStat(target.Name)
-	target.LastStateCheck = time.Now()
-	syncDiskFields(target)
+	m.mu.Lock()
+	if target = m.cachedDisks[diskName]; target != nil {
+		target.State = StateStandby
+		target.PowerState = "STANDBY"
+		target.TemperatureC = -1
+		target.LastIOStats = readBlockDevStat(target.Name)
+		target.LastStateCheck = time.Now()
+		syncDiskFields(target)
+	}
+	m.mu.Unlock()
 	return nil
 }
 
 // ToggleLocate toggles the enclosure identify / locate LED for a disk (45Drives Houston feature)
 func (m *Manager) ToggleLocate(devPath string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	m.mu.RLock()
 	target := m.findDiskLocked(devPath)
 	if target == nil {
+		m.mu.RUnlock()
 		return false, fmt.Errorf("disk %s not found", devPath)
 	}
-
+	diskName := target.Name
+	diskPath := target.Path
 	nextState := !target.LocateLed
+	isMock := m.mockMode
+	m.mu.RUnlock()
 
-	if !m.mockMode {
-		if err := validate.DevicePath(target.Path); err != nil {
+	if !isMock {
+		if err := validate.DevicePath(diskPath); err != nil {
 			return false, fmt.Errorf("invalid disk device path: %w", err)
 		}
 		// Real Linux: use ledctl locate/off if available on the host
@@ -1404,39 +1569,50 @@ func (m *Manager) ToggleLocate(devPath string) (bool, error) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "ledctl", fmt.Sprintf("%s=%s", action, target.Path))
+			cmd := exec.CommandContext(ctx, "ledctl", fmt.Sprintf("%s=%s", action, diskPath))
 			_ = cmd.Run()
 		}
 	}
 
-	target.LocateLed = nextState
-	return target.LocateLed, nil
+	m.mu.Lock()
+	if target = m.cachedDisks[diskName]; target != nil {
+		target.LocateLed = nextState
+	}
+	m.mu.Unlock()
+	return nextState, nil
 }
 
 // WipeDisk erases partition tables and ZFS labels from an unallocated non-system disk
 func (m *Manager) WipeDisk(devPath, mode string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	target := m.findDiskLocked(devPath)
 	if target == nil {
+		m.mu.Unlock()
 		return fmt.Errorf("disk '%s' not found", devPath)
 	}
 	if target.IsSystemDisk {
-		return fmt.Errorf("cannot wipe system/boot disk '%s'", target.Name)
+		name := target.Name
+		m.mu.Unlock()
+		return fmt.Errorf("cannot wipe system/boot disk '%s'", name)
 	}
 	if target.ZfsPool != "" || target.Pool != "" {
-		return fmt.Errorf("cannot wipe disk '%s' while it is assigned to active ZFS pool '%s'", target.Name, target.ZfsPool)
+		name, pool := target.Name, target.ZfsPool
+		m.mu.Unlock()
+		return fmt.Errorf("cannot wipe disk '%s' while it is assigned to active ZFS pool '%s'", name, pool)
 	}
 
 	if m.mockMode {
 		target.VdevType = "unassigned (Wiped Clean)"
 		target.State = StateActive
 		target.PowerState = "ACTIVE"
+		m.mu.Unlock()
 		return nil
 	}
+	diskName := target.Name
+	diskPath := target.Path
+	m.mu.Unlock()
 
-	if err := validate.DevicePath(target.Path); err != nil {
+	if err := validate.DevicePath(diskPath); err != nil {
 		return fmt.Errorf("invalid disk device path: %w", err)
 	}
 
@@ -1444,34 +1620,38 @@ func (m *Manager) WipeDisk(devPath, mode string) error {
 	defer cancel()
 
 	// Clear ZFS labels on whole disk and common ZFS partitions (part1, part9)
-	_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", target.Path).Run()
-	if strings.HasPrefix(target.Name, "nvme") {
-		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", target.Path+"p1").Run()
-		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", target.Path+"p9").Run()
+	_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", diskPath).Run()
+	if strings.HasPrefix(diskName, "nvme") {
+		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", diskPath+"p1").Run()
+		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", diskPath+"p9").Run()
 	} else {
-		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", target.Path+"1").Run()
-		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", target.Path+"9").Run()
+		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", diskPath+"1").Run()
+		_ = exec.CommandContext(ctx, "zpool", "labelclear", "-f", diskPath+"9").Run()
 	}
 
-	if out, err := exec.CommandContext(ctx, "wipefs", "-a", "-f", target.Path).CombinedOutput(); err != nil {
-		return fmt.Errorf("wipefs failed on %s: %v (%s)", target.Path, err, strings.TrimSpace(string(out)))
+	if out, err := exec.CommandContext(ctx, "wipefs", "-a", "-f", diskPath).CombinedOutput(); err != nil {
+		return fmt.Errorf("wipefs failed on %s: %v (%s)", diskPath, err, strings.TrimSpace(string(out)))
 	}
-	_ = exec.CommandContext(ctx, "sgdisk", "--zap-all", target.Path).Run()
+	_ = exec.CommandContext(ctx, "sgdisk", "--zap-all", diskPath).Run()
 
 	if mode == "zero" {
 		// Zero first 16 MiB
-		_ = exec.CommandContext(ctx, "dd", "if=/dev/zero", "of="+target.Path, "bs=1M", "count=16", "conv=notrunc").Run()
+		_ = exec.CommandContext(ctx, "dd", "if=/dev/zero", "of="+diskPath, "bs=1M", "count=16", "conv=notrunc").Run()
 	}
 
-	_ = exec.CommandContext(ctx, "partprobe", target.Path).Run()
+	_ = exec.CommandContext(ctx, "partprobe", diskPath).Run()
 	_ = exec.CommandContext(ctx, "udevadm", "settle").Run()
 
-	target.VdevType = "unassigned (Wiped Clean)"
+	m.mu.Lock()
+	if target = m.cachedDisks[diskName]; target != nil {
+		target.VdevType = "unassigned (Wiped Clean)"
+	}
+	m.mu.Unlock()
 	return nil
 }
 
 func (m *Manager) startMonitorLoop() {
-	ticker := time.NewTicker(4 * time.Second)
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 
 	for range ticker.C {
@@ -1519,6 +1699,7 @@ func (m *Manager) pollDiskStatesOnce() {
 	defer m.pollMu.Unlock()
 
 	m.mu.RLock()
+	scanStarted := time.Now()
 	snaps := make([]diskPollSnapshot, 0, len(m.cachedDisks))
 	for _, d := range m.cachedDisks {
 		_, hasSaved := m.lookupSavedConfigLocked(d.Name, d.ByIDPath, d.Serial)
@@ -1529,7 +1710,7 @@ func (m *Manager) pollDiskStatesOnce() {
 			serial:              d.Serial,
 			isRotational:        d.IsRotational,
 			prevState:           d.State,
-			needAPMProbe:        d.IsRotational && !hasSaved && d.AdvPowerManagement == "",
+			needAPMProbe:        d.IsRotational && !hasSaved && !d.apmProbed,
 			lastIOStats:         d.LastIOStats,
 			lastWakeTime:        d.LastWakeTime,
 			lastSmartCheck:      d.LastSmartCheck,
@@ -1540,11 +1721,11 @@ func (m *Manager) pollDiskStatesOnce() {
 
 	var wakeApply []diskApplyTarget
 	for _, snap := range snaps {
-		scanStarted := time.Now()
 		var state DiskState = StateActive
 		temp := -1
 		var hours, realloc, pending int
-		var status, lastTest, probedAPM string
+		var status, lastTest, smartSerial, probedAPM string
+		var smartOK bool
 		curIOStat := readBlockDevStat(snap.name)
 		ioChanged := curIOStat != "" && snap.lastIOStats != "" && curIOStat != snap.lastIOStats
 		ioInFlight := hasBlockIOInFlight(curIOStat)
@@ -1554,7 +1735,7 @@ func (m *Manager) pollDiskStatesOnce() {
 				// Zero block I/O has occurred since the disk went to standby.
 				// Never ping hardware with smartctl or hdparm, preserve sleeping state!
 				m.mu.Lock()
-				if d, exists := m.cachedDisks[snap.name]; exists {
+				if d, exists := m.cachedDisks[snap.name]; exists && !d.LastStateCheck.After(scanStarted) {
 					d.State = snap.prevState
 					d.TemperatureC = -1
 					d.LastStateCheck = time.Now()
@@ -1612,7 +1793,7 @@ func (m *Manager) pollDiskStatesOnce() {
 			if state == StateActive {
 				needSmart := snap.prevState != StateActive || snap.lastSmartCheck.IsZero() || time.Since(snap.lastSmartCheck) >= 5*time.Minute
 				if needSmart {
-					temp, hours, realloc, pending, status, lastTest = m.readSmartAttributesSafe(snap.path)
+					temp, hours, realloc, pending, status, lastTest, smartSerial, smartOK = m.readSmartAttributesSafe(snap.path)
 					didReadSmart = true
 					if snap.needAPMProbe {
 						probedAPM = m.readHardwareAPMSafe(snap.path)
@@ -1622,12 +1803,18 @@ func (m *Manager) pollDiskStatesOnce() {
 		} else {
 			needSmart := snap.lastSmartCheck.IsZero() || time.Since(snap.lastSmartCheck) >= 5*time.Minute
 			if needSmart {
-				temp, hours, realloc, pending, status, lastTest = m.readSmartAttributesSafe(snap.path)
+				temp, hours, realloc, pending, status, lastTest, smartSerial, smartOK = m.readSmartAttributesSafe(snap.path)
 				didReadSmart = true
 			}
 		}
 
 		m.mu.Lock()
+		if smartSerial != "" {
+			if m.smartSerials == nil {
+				m.smartSerials = make(map[string]string)
+			}
+			m.smartSerials[snap.path] = smartSerial
+		}
 		d, exists := m.cachedDisks[snap.name]
 		if exists {
 			if !d.LastStateCheck.After(scanStarted) {
@@ -1638,7 +1825,7 @@ func (m *Manager) pollDiskStatesOnce() {
 					d.LastIOStats = curIOStat
 				}
 				if state == StateActive {
-					if didReadSmart {
+					if didReadSmart && smartOK {
 						if temp > 0 {
 							d.TemperatureC = temp
 						} else if !snap.isRotational && temp >= 0 {
@@ -1648,21 +1835,26 @@ func (m *Manager) pollDiskStatesOnce() {
 				} else {
 					d.TemperatureC = -1
 				}
-				if didReadSmart {
+				if didReadSmart && smartOK {
 					d.LastSmartCheck = time.Now()
 					if hours > 0 {
 						d.PowerOnHours = hours
 					}
 					d.ReallocatedSectors = realloc
 					d.PendingSectors = pending
-					if status != "" && !strings.HasPrefix(d.SmartStatus, "TESTING") {
+					testStillRunning := lastTest == "Self-test in progress"
+					if status != "" && (!strings.HasPrefix(d.SmartStatus, "TESTING") || !testStillRunning) {
 						d.SmartStatus = status
 					}
-					if lastTest != "" && !strings.HasPrefix(d.SmartStatus, "TESTING") {
+					if lastTest != "" {
 						d.SmartLastTest = lastTest
 					}
-					if d.AdvPowerManagement == "" && probedAPM != "" {
+					if smartSerial != "" && d.Serial == "" {
+						d.Serial = smartSerial
+					}
+					if !d.apmProbed && probedAPM != "" {
 						d.AdvPowerManagement = probedAPM
+						d.apmProbed = true
 					}
 				}
 				d.LastStateCheck = time.Now()
@@ -1725,16 +1917,19 @@ func (m *Manager) buildDiskPoolMap() map[string]string {
 	return res
 }
 
+var (
+	nvmePartitionRegex = regexp.MustCompile(`^(nvme\d+n\d+)p\d+$`)
+	nvmeNSByIDSuffix   = regexp.MustCompile(`_\d+$`)
+)
+
 func stripPartition(name string) string {
 	if idx := strings.Index(name, "-part"); idx > 0 {
 		return name[:idx]
 	}
-	if strings.HasPrefix(name, "nvme") {
-		idx := strings.LastIndex(name, "p")
-		if idx > 4 {
-			return name[:idx]
-		}
-	} else if strings.HasPrefix(name, "sd") || strings.HasPrefix(name, "vd") || strings.HasPrefix(name, "xvd") {
+	if m := nvmePartitionRegex.FindStringSubmatch(name); len(m) == 2 {
+		return m[1]
+	}
+	if strings.HasPrefix(name, "sd") || strings.HasPrefix(name, "vd") || strings.HasPrefix(name, "xvd") {
 		return strings.TrimRight(name, "0123456789")
 	}
 	return name
@@ -1860,6 +2055,11 @@ func extractSerialFromByID(byID string) string {
 	if strings.HasPrefix(base, "wwn-") || strings.HasPrefix(base, "nvme-eui.") {
 		return base
 	}
+	// Debian 13 udev appends a numeric namespace suffix (e.g. "_1") to NVMe by-id symlinks:
+	// nvme-Samsung_SSD_980_PRO_S5GXNX0R123456_1 -> strip "_1" before extracting the serial!
+	if strings.HasPrefix(strings.ToLower(base), "nvme-") {
+		base = nvmeNSByIDSuffix.ReplaceAllString(base, "")
+	}
 	if idx := strings.LastIndex(base, "_"); idx > 0 && idx < len(base)-1 {
 		return strings.TrimSpace(base[idx+1:])
 	}
@@ -1894,6 +2094,26 @@ func (m *Manager) resolveDiskSerial(name, sysPath, byID, smartSerial, partUUID s
 	return ""
 }
 
+func addSystemBlockSlaves(devName string, res map[string]bool, depth int) {
+	if depth > 5 || devName == "" {
+		return
+	}
+	clean := stripPartition(devName)
+	res[devName] = true
+	res[clean] = true
+	res["/dev/"+devName] = true
+	res["/dev/"+clean] = true
+
+	slavesDir := filepath.Join("/sys/block", devName, "slaves")
+	entries, err := os.ReadDir(slavesDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		addSystemBlockSlaves(e.Name(), res, depth+1)
+	}
+}
+
 func (m *Manager) buildSystemDiskMap() map[string]bool {
 	res := make(map[string]bool)
 	files := []string{"/proc/mounts", "/proc/swaps"}
@@ -1910,13 +2130,16 @@ func (m *Manager) buildSystemDiskMap() map[string]bool {
 			}
 			parts := strings.Fields(line)
 			if len(parts) >= 1 {
-				dev := filepath.Base(parts[0])
-				cleanDev := stripPartition(dev)
 				// If mounted as root, boot, or swap, it's a critical system drive
 				if fPath == "/proc/swaps" || (len(parts) >= 2 && (parts[1] == "/" || strings.HasPrefix(parts[1], "/boot"))) {
-					res[cleanDev] = true
-					res[dev] = true
-					res[parts[0]] = true
+					rawDev := parts[0]
+					res[rawDev] = true
+					baseDev := filepath.Base(rawDev)
+					addSystemBlockSlaves(baseDev, res, 0)
+					if resolved, err := filepath.EvalSymlinks(rawDev); err == nil && resolved != "" {
+						res[resolved] = true
+						addSystemBlockSlaves(filepath.Base(resolved), res, 0)
+					}
 				}
 			}
 		}
@@ -2169,7 +2392,10 @@ func (m *Manager) snapshotSavedApplyTargetsLocked() []diskApplyTarget {
 
 func (m *Manager) applyDiskConfigsToHardware(targets []diskApplyTarget) {
 	for _, t := range targets {
-		if t.state == StateStandby || t.state == StateSleep {
+		if !t.isRotational {
+			continue
+		}
+		if t.state == StateStandby || t.state == StateSleep || t.state == StateUnknown {
 			if t.name != "" {
 				m.mu.Lock()
 				if d, ok := m.cachedDisks[t.name]; ok {
@@ -2270,6 +2496,9 @@ func applyHardwareAPM(devPath, hdparmArg string) error {
 
 // applyHardwareEPC configures or clears EPC Standby timers using sdparm
 func applyHardwareEPC(devPath string, disabled bool) error {
+	if _, lookErr := exec.LookPath("sdparm"); lookErr != nil {
+		return nil // sdparm optional on systems without SAS/EPC drives
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	val := "0"
@@ -2278,7 +2507,14 @@ func applyHardwareEPC(devPath string, disabled bool) error {
 	}
 	// Use sdparm on Power Condition (po) mode page to set STANDBY timer switch
 	cmd := exec.CommandContext(ctx, "sdparm", "--flexible", "--set=STANDBY="+val, devPath)
-	_ = cmd.Run()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		lower := strings.ToLower(string(out))
+		if !strings.Contains(lower, "not supported") && !strings.Contains(lower, "illegal request") && !strings.Contains(lower, "inappropriate ioctl") {
+			return fmt.Errorf("sdparm EPC update failed on %s: %v (%s)", devPath, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
 	if disabled {
 		cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cCancel()
@@ -2362,21 +2598,31 @@ func (m *Manager) syncHdIdleConfigLocked() {
 	opts = append(opts, "-l", "/var/log/hd-idle.log")
 
 	content := fmt.Sprintf("# Managed by nasd\nSTART_HD_IDLE=true\nHD_IDLE_OPTS=%q\n", strings.Join(opts, " "))
+	m.hdIdleMu.Lock()
 	if existing, err := os.ReadFile(m.hdIdleConfig); err == nil && string(existing) == content {
+		m.hdIdleMu.Unlock()
 		return
 	}
-	if err := os.WriteFile(m.hdIdleConfig, []byte(content), 0644); err == nil {
+	tmpPath := m.hdIdleConfig + ".tmp"
+	writeErr := os.WriteFile(tmpPath, []byte(content), 0644)
+	if writeErr == nil {
+		writeErr = os.Rename(tmpPath, m.hdIdleConfig)
+	}
+	if writeErr == nil {
 		log.Printf("[INFO] Synchronized hd-idle config (%s): %s", m.hdIdleConfig, strings.Join(opts, " "))
 		if !m.mockMode {
 			go func() {
+				m.hdIdleMu.Lock()
+				defer m.hdIdleMu.Unlock()
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = exec.CommandContext(ctx, "systemctl", "try-restart", "hd-idle").Run()
 			}()
 		}
-	} else if err != nil {
-		log.Printf("[WARN] Failed to write hd-idle config (%s): %v", m.hdIdleConfig, err)
+	} else {
+		log.Printf("[WARN] Failed to write hd-idle config (%s): %v", m.hdIdleConfig, writeErr)
 	}
+	m.hdIdleMu.Unlock()
 }
 
 func formatBytes(b uint64) string {

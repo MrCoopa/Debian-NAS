@@ -1,6 +1,6 @@
 <div id="reporting-container"
      hx-get="/ui/partials/reporting"
-     hx-trigger="every 2s [currentTab === 'reporting' && !document.hidden]"
+     hx-trigger="every 2s [currentTab === 'reporting' && !document.hidden], nasRefresh"
      hx-swap="outerHTML">
 
   <!-- Sub-navigation tabs (Analog to TrueNAS Reporting) -->
@@ -138,7 +138,9 @@
           {{$ticks := truenasChartTicks $rHist $wHist}}
           {{$now := nowTime}}
           {{$start := timeSubSec $now 30}}
+          {{$sleeping := isDiskSleeping $d.State}}
           {{$temp := safeTempC $d.TemperatureC}}
+          {{$hasTemp := and (not $sleeping) (gt $temp 0)}}
           {{$tempY := calcTempY $temp 120.0}}
 
           <div style="background: rgba(22, 23, 26, 0.95); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 1.25rem; box-shadow: 0 4px 12px rgba(0,0,0,0.4);">
@@ -163,8 +165,8 @@
                   {{end}}
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.5rem;">
-                  <span class="badge-status {{if or (eq $d.State "standby") (eq $d.State "sleep")}}slate{{else}}green{{end}}" style="font-size: 0.68rem;">
-                    {{if or (eq $d.State "standby") (eq $d.State "sleep")}}Standby{{else}}Active{{end}}
+                  <span class="badge-status {{if $sleeping}}slate{{else if eq (upper (printf "%v" $d.State)) "ACTIVE"}}green{{else}}amber{{end}}" style="font-size: 0.68rem;">
+                    {{if $sleeping}}Standby{{else if eq (upper (printf "%v" $d.State)) "ACTIVE"}}Active{{else}}{{$d.State}}{{end}}
                   </span>
                   <strong class="font-mono text-white" style="font-size: 0.85rem;">/dev/{{$d.Name}}</strong>
                 </div>
@@ -378,8 +380,10 @@
                         <line x1="480" y1="0" x2="480" y2="120" stroke="rgba(255,255,255,0.04)" stroke-dasharray="2,2" />
 
                         <!-- Temperature Line & Soft Area -->
+                        {{if $hasTemp}}
                         <path d="M 0,{{$tempY}} L 600,{{$tempY}} L 600,120 L 0,120 Z" fill="rgba(56, 189, 248, 0.10)" stroke="none" />
                         <line x1="0" y1="{{$tempY}}" x2="600" y2="{{$tempY}}" stroke="#38bdf8" stroke-width="2" />
+                        {{end}}
                       </svg>
                     </div>
                   </div>
@@ -412,10 +416,10 @@
                           <span style="color: #e5e7eb; font-weight: 500;">Temperature</span>
                         </td>
                         <td class="font-mono" style="padding: 0.45rem 0 0.35rem; text-align: right; color: #e5e7eb;">
-                          {{$temp}}
+                          {{if $hasTemp}}{{$temp}}°C{{else}}--{{end}}
                         </td>
                         <td class="font-mono" style="padding: 0.45rem 0 0.35rem; text-align: right; color: #9ca3af;">
-                          {{$temp}}
+                          {{if $hasTemp}}{{$temp}}°C{{else}}--{{end}}
                         </td>
                       </tr>
                     </tbody>
@@ -423,9 +427,15 @@
 
                   <div style="border-top: 1px solid rgba(255,255,255,0.08); margin-top: 0.5rem; padding-top: 0.5rem; font-size: 0.72rem; display: flex; justify-content: space-between; align-items: center;">
                     <span class="text-dim">Sensor Status:</span>
-                    <span class="badge-status {{if gt $temp 50}}red{{else if gt $temp 45}}amber{{else}}green{{end}}" style="font-size: 0.65rem;">
-                      {{if gt $temp 50}}Warm ({{$temp}}°C){{else}}Nominal ({{$temp}}°C){{end}}
-                    </span>
+                    {{if $sleeping}}
+                      <span class="badge-status slate" style="font-size: 0.65rem;">Standby</span>
+                    {{else if not $hasTemp}}
+                      <span class="badge-status slate" style="font-size: 0.65rem;">No Sensor (--)</span>
+                    {{else}}
+                      <span class="badge-status {{if gt $temp 50}}red{{else if gt $temp 45}}amber{{else}}green{{end}}" style="font-size: 0.65rem;">
+                        {{if gt $temp 50}}Warm ({{$temp}}°C){{else}}Nominal ({{$temp}}°C){{end}}
+                      </span>
+                    {{end}}
                   </div>
                 </div>
               </div>

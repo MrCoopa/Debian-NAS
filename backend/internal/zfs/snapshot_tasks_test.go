@@ -339,5 +339,59 @@ func TestSnapshotTasks_PruneWithPercentLeadingSchema(t *testing.T) {
 	}
 }
 
+func TestSnapshotTasks_LargeRetentionDoesNotOverflowOrDeleteSnapshots(t *testing.T) {
+	m := NewManager(true)
+	now := time.Now()
+
+	task, err := m.SaveSnapshotTask(SnapshotTask{
+		Dataset:       "DATA",
+		Recursive:     false,
+		LifetimeValue: 999,
+		LifetimeUnit:  "year(s)",
+		NamingSchema:  "keepforever-%Y-%m-%d_%H-%M",
+		Schedule:      "0 0 * * *",
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("SaveSnapshotTask(999 years) failed: %v", err)
+	}
+
+	cutoff := task.retentionCutoff(now)
+	if !cutoff.Before(now) {
+		t.Fatalf("CRITICAL: retentionCutoff(999 years) overflowed or returned future time: %v (now=%v)", cutoff, now)
+	}
+
+	_, snapName, err := m.RunSnapshotTask(task.ID)
+	if err != nil {
+		t.Fatalf("RunSnapshotTask failed: %v", err)
+	}
+	snaps, err := m.ListSnapshots()
+	if err != nil {
+		t.Fatalf("ListSnapshots failed: %v", err)
+	}
+	found := false
+	for _, s := range snaps {
+		if s.Name == "DATA@"+snapName {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("CRITICAL: newly created snapshot DATA@%s was immediately pruned due to retention overflow!", snapName)
+	}
+}
+
+func TestSnapshotTasks_MatchesNamingSchemaDoesNotCrossDeleteOtherTasks(t *testing.T) {
+	if !matchesNamingSchema("auto-%Y-%m-%d", "auto-2026-01-15") {
+		t.Fatal("expected exact match for daily schema")
+	}
+	if !matchesNamingSchema("auto-%Y-%m-%d", "auto-2026-01-15_dup05") {
+		t.Fatal("expected collision suffix match for daily schema")
+	}
+	if matchesNamingSchema("auto-%Y-%m-%d", "auto-2026-01-15-12-30") {
+		t.Fatal("CRITICAL: daily schema must NOT match hourly snapshot auto-2026-01-15-12-30")
+	}
+}
+
 
 

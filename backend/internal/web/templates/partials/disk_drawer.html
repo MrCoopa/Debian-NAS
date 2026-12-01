@@ -8,17 +8,17 @@
     </div>
     <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
       <button type="button" class="btn btn-secondary btn-sm"
-              :disabled="!activeDisk.path || activeDisk.state === 'STANDBY'"
+              :disabled="!activeDisk.path || ['STANDBY','SLEEP','SLEEPING'].includes((activeDisk.state || '').toUpperCase())"
               @click="runDrawerDiskAction('/ui/actions/disks/smart-test', { path: activeDisk.path, type: 'short' })">
         SMART Short Test
       </button>
       <button type="button" class="btn btn-secondary btn-sm"
-              :disabled="!activeDisk.path || activeDisk.state === 'STANDBY'"
+              :disabled="!activeDisk.path || ['STANDBY','SLEEP','SLEEPING'].includes((activeDisk.state || '').toUpperCase())"
               @click="runDrawerDiskAction('/ui/actions/disks/smart-test', { path: activeDisk.path, type: 'long' })">
         SMART Long Test
       </button>
       <button type="button" class="btn btn-secondary btn-sm"
-              :disabled="!activeDisk.path"
+              :disabled="!activeDisk.path || ['STANDBY','SLEEP','SLEEPING'].includes((activeDisk.state || '').toUpperCase())"
               @click="runDrawerDiskAction('/ui/actions/disks/standby', { path: activeDisk.path })">
         Force Standby (0W)
       </button>

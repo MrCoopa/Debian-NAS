@@ -1,4 +1,4 @@
-<div id="snapshots-container" hx-get="/ui/partials/snapshots" hx-trigger="every 8s [currentTab === 'protection' && !document.hidden], snapshotUpdate from:body, snapshotTaskUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
+<div id="snapshots-container" hx-get="/ui/partials/snapshots" hx-trigger="every 8s [currentTab === 'protection' && !document.hidden], nasRefresh, snapshotUpdate from:body, snapshotTaskUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
   {{range $grp := .SnapshotsByPool}}
     <div class="table-card" style="margin-bottom: 1.5rem;">
       <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.75rem; justify-content: space-between; align-items: center;">

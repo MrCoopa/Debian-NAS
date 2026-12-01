@@ -93,8 +93,12 @@ func validateCronField(expr string, minVal, maxVal int) error {
 	return nil
 }
 
-// MatchesField reports whether a single cron field expression matches val.
+// MatchesField reports whether a single 0-based cron field expression matches val.
 func MatchesField(expr string, val int) bool {
+	return matchesFieldWithMin(expr, val, 0)
+}
+
+func matchesFieldWithMin(expr string, val, minVal int) bool {
 	if expr == "*" {
 		return true
 	}
@@ -115,7 +119,7 @@ func MatchesField(expr string, val int) bool {
 			base = slashParts[0]
 		}
 		if base == "*" {
-			if val%step == 0 {
+			if val >= minVal && (val-minVal)%step == 0 {
 				return true
 			}
 			continue
@@ -143,34 +147,68 @@ func MatchesField(expr string, val int) bool {
 	return false
 }
 
-// Matches reports whether tm matches the 5-field cron schedule.
+// Matches reports whether tm matches the 5-field cron schedule (standard Vixie cron semantics:
+// when both day-of-month and day-of-week are restricted, either matching triggers).
 func Matches(schedule string, tm time.Time) bool {
 	fields := strings.Fields(NormalizeLegacySchedule(schedule))
 	if len(fields) != 5 {
 		return false
 	}
+	if !matchesFieldWithMin(fields[0], tm.Minute(), 0) ||
+		!matchesFieldWithMin(fields[1], tm.Hour(), 0) ||
+		!matchesFieldWithMin(fields[3], int(tm.Month()), 1) {
+		return false
+	}
+	domWild := fields[2] == "*"
+	dowWild := fields[4] == "*"
+	domMatch := matchesFieldWithMin(fields[2], tm.Day(), 1)
 	dow := int(tm.Weekday())
-	dowMatch := MatchesField(fields[4], dow) || (dow == 0 && MatchesField(fields[4], 7))
-	return MatchesField(fields[0], tm.Minute()) &&
-		MatchesField(fields[1], tm.Hour()) &&
-		MatchesField(fields[2], tm.Day()) &&
-		MatchesField(fields[3], int(tm.Month())) &&
-		dowMatch
+	dowMatch := matchesFieldWithMin(fields[4], dow, 0) || (dow == 0 && matchesFieldWithMin(fields[4], 7, 0))
+	if !domWild && !dowWild {
+		return domMatch || dowMatch
+	}
+	return domMatch && dowMatch
 }
 
-// NextRun returns the next time after from that satisfies schedule, scanning up to 32 days.
+// NextRun returns the next time after from that satisfies schedule, using calendar-jumping search up to 5 years.
 func NextRun(schedule string, from time.Time) time.Time {
 	norm := NormalizeLegacySchedule(schedule)
 	if err := Validate(norm); err != nil {
 		return time.Time{}
 	}
+	fields := strings.Fields(norm)
+	domWild := fields[2] == "*"
+	dowWild := fields[4] == "*"
+
+	loc := from.Location()
 	candidate := from.Truncate(time.Minute).Add(time.Minute)
-	// 32 days * 24h * 60m = 46080 minutes covers daily, weekly, and monthly schedules.
-	for i := 0; i < 46080; i++ {
-		if Matches(norm, candidate) {
-			return candidate
+	limit := from.AddDate(5, 0, 0)
+
+	for !candidate.After(limit) {
+		if !matchesFieldWithMin(fields[3], int(candidate.Month()), 1) {
+			candidate = time.Date(candidate.Year(), candidate.Month()+1, 1, 0, 0, 0, 0, loc)
+			continue
 		}
-		candidate = candidate.Add(time.Minute)
+		domMatch := matchesFieldWithMin(fields[2], candidate.Day(), 1)
+		dow := int(candidate.Weekday())
+		dowMatch := matchesFieldWithMin(fields[4], dow, 0) || (dow == 0 && matchesFieldWithMin(fields[4], 7, 0))
+		dayOK := (domMatch && dowMatch)
+		if !domWild && !dowWild {
+			dayOK = domMatch || dowMatch
+		}
+		if !dayOK {
+			candidate = time.Date(candidate.Year(), candidate.Month(), candidate.Day()+1, 0, 0, 0, 0, loc)
+			continue
+		}
+		if !matchesFieldWithMin(fields[1], candidate.Hour(), 0) {
+			candidate = time.Date(candidate.Year(), candidate.Month(), candidate.Day(), candidate.Hour()+1, 0, 0, 0, loc)
+			continue
+		}
+		if !matchesFieldWithMin(fields[0], candidate.Minute(), 0) {
+			candidate = candidate.Add(time.Minute)
+			continue
+		}
+		return candidate
 	}
 	return time.Time{}
 }
@@ -208,10 +246,10 @@ func FormatFrequency(schedule, fallbackDaily string) string {
 		return schedule
 	}
 	minStr, hourStr, domStr, monStr, dowStr := parts[0], parts[1], parts[2], parts[3], parts[4]
-	if minStr == "*/15" && hourStr == "*" {
+	if minStr == "*/15" && hourStr == "*" && domStr == "*" && monStr == "*" && dowStr == "*" {
 		return "Every 15 minutes"
 	}
-	if minStr == "*/30" && hourStr == "*" {
+	if minStr == "*/30" && hourStr == "*" && domStr == "*" && monStr == "*" && dowStr == "*" {
 		return "Every 30 minutes"
 	}
 	if minStr == "0" && hourStr == "*" && domStr == "*" && monStr == "*" && dowStr == "*" {

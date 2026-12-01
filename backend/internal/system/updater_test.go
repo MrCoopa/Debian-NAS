@@ -2,7 +2,9 @@ package system
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,3 +82,64 @@ func TestUpdateManager_CheckForUpdatesAndInstall(t *testing.T) {
 	}
 	t.Fatalf("timed out waiting for mock InstallUpdate to complete, state=%+v", um.GetStatus())
 }
+
+func TestUpdateManager_RejectsCheckDuringInstallAndRollsBackFailedBuild(t *testing.T) {
+	um := NewUpdateManager(false)
+	um.mockMode = false // force non-mock execution path even on non-Linux test hosts
+	um.statePath = filepath.Join(t.TempDir(), "update_state.json")
+	um.repoDir = t.TempDir()
+
+	// 1. CheckForUpdates must not run or overwrite state while INSTALLING
+	um.mu.Lock()
+	um.status.State = "INSTALLING"
+	um.mu.Unlock()
+	if _, err := um.CheckForUpdates(); err == nil {
+		t.Fatalf("expected CheckForUpdates to fail while INSTALLING")
+	}
+	if st := um.GetStatus(); st.State != "INSTALLING" {
+		t.Fatalf("expected state to remain INSTALLING, got %q", st.State)
+	}
+
+	// 2. Failed build during real executeInstall must git reset --hard to prevSHA
+	um.mu.Lock()
+	um.status.State = "UPDATE_AVAILABLE"
+	um.mu.Unlock()
+
+	var gitCalls []string
+	um.runGitFn = func(ctx context.Context, dir string, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		gitCalls = append(gitCalls, joined)
+		if joined == "rev-parse HEAD" {
+			return "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
+		}
+		return "ok", nil
+	}
+	um.buildAndRun = func(ctx context.Context) error {
+		return fmt.Errorf("simulated compile error")
+	}
+
+	if err := um.InstallUpdate(); err != nil {
+		t.Fatalf("InstallUpdate failed to start: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := um.GetStatus()
+		if st.State == "ERROR" {
+			foundReset := false
+			for _, call := range gitCalls {
+				if call == "reset --hard 1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+					foundReset = true
+					break
+				}
+			}
+			if !foundReset {
+				t.Fatalf("expected git reset --hard to prevSHA on build failure, got calls: %v", gitCalls)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for failed build rollback, state=%+v", um.GetStatus())
+}
+

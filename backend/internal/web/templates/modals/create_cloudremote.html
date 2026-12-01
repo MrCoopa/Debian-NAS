@@ -23,7 +23,7 @@
       </div>
 
       <!-- 1. SFTP / Hetzner Storage Box Fields -->
-      <div x-show="cloudRemoteForm.type === 'sftp'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin-bottom: 1rem;">
+      <fieldset x-show="cloudRemoteForm.type === 'sftp'" :disabled="cloudRemoteForm.type !== 'sftp'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin: 0 0 1rem 0;">
         <div class="grid-2col" style="display: grid; grid-template-columns: 2fr 1fr; gap: 0.75rem;">
           <div class="form-group">
             <label>SFTP Host</label>
@@ -45,10 +45,10 @@
           </div>
         </div>
         <span class="text-dim" style="font-size: 0.72rem; color: #40c4ff;">Tip: For Hetzner Storage Box via SFTP, use Port 23. Passwords are automatically obscured bare-metal.</span>
-      </div>
+      </fieldset>
 
       <!-- 2. Crypt (Client-Side Encryption) Fields -->
-      <div x-show="cloudRemoteForm.type === 'crypt'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin-bottom: 1rem;" x-cloak>
+      <fieldset x-show="cloudRemoteForm.type === 'crypt'" :disabled="cloudRemoteForm.type !== 'crypt'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin: 0 0 1rem 0;" x-cloak>
         <div class="form-group">
           <label>Underlying Remote &amp; Folder</label>
           <input type="text" name="remote" x-model="cloudRemoteForm.remote" placeholder="e.g. hetzner:Backup or mybox:encrypted">
@@ -77,10 +77,10 @@
           </span>
         </div>
         <span class="text-dim" style="font-size: 0.72rem; color: #a78bfa;">TrueNAS standard: Zero-Knowledge Client-Side AES-256 Encryption.</span>
-      </div>
+      </fieldset>
 
       <!-- 3. WebDAV Fields -->
-      <div x-show="cloudRemoteForm.type === 'webdav'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin-bottom: 1rem;" x-cloak>
+      <fieldset x-show="cloudRemoteForm.type === 'webdav'" :disabled="cloudRemoteForm.type !== 'webdav'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin: 0 0 1rem 0;" x-cloak>
         <div class="form-group">
           <label>WebDAV URL</label>
           <input type="url" name="url" x-model="cloudRemoteForm.url" placeholder="https://uXXXXX.your-storagebox.de or Nextcloud WebDAV URL">
@@ -103,10 +103,10 @@
             <option value="owncloud">ownCloud</option>
           </select>
         </div>
-      </div>
+      </fieldset>
 
       <!-- 4. Backblaze B2 Fields -->
-      <div x-show="cloudRemoteForm.type === 'b2'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin-bottom: 1rem;" x-cloak>
+      <fieldset x-show="cloudRemoteForm.type === 'b2'" :disabled="cloudRemoteForm.type !== 'b2'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin: 0 0 1rem 0;" x-cloak>
         <div class="form-group">
           <label>Account ID / Key ID</label>
           <input type="text" name="account" x-model="cloudRemoteForm.account" placeholder="Backblaze Key ID">
@@ -115,10 +115,10 @@
           <label>Application Key</label>
           <input type="password" name="key" x-model="cloudRemoteForm.key" placeholder="Backblaze Application Key">
         </div>
-      </div>
+      </fieldset>
 
       <!-- 5. Amazon S3 Fields -->
-      <div x-show="cloudRemoteForm.type === 's3'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin-bottom: 1rem;" x-cloak>
+      <fieldset x-show="cloudRemoteForm.type === 's3'" :disabled="cloudRemoteForm.type !== 's3'" style="background: rgba(255,255,255,0.02); border: 1px solid #333; border-radius: 4px; padding: 0.75rem; margin: 0 0 1rem 0;" x-cloak>
         <div class="form-group">
           <label>Endpoint URL (leave empty for AWS S3)</label>
           <input type="text" name="endpoint" x-model="cloudRemoteForm.endpoint" placeholder="e.g. https://s3.eu-central-1.amazonaws.com or MinIO IP:Port">
@@ -137,7 +137,7 @@
           <label>Region</label>
           <input type="text" name="region" x-model="cloudRemoteForm.region" placeholder="e.g. eu-central-1">
         </div>
-      </div>
+      </fieldset>
 
       <div class="modal-actions" style="margin-top: 1.25rem;">
         <button type="button" class="btn btn-secondary" @click="openCloudRemoteModal = false">Cancel</button>

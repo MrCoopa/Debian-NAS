@@ -1,6 +1,8 @@
 package shares
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -40,11 +42,22 @@ func TestGenerateSmbConfig(t *testing.T) {
 	if !strings.Contains(conf, "write list = niklas milena") {
 		t.Errorf("expected write list, got:\n%s", conf)
 	}
-	if !strings.Contains(conf, "inherit permissions = yes") {
-		t.Errorf("expected inherit permissions = yes, got:\n%s", conf)
+	if strings.Contains(conf, "inherit permissions = yes") {
+		t.Errorf("inherit permissions = yes overrides force create/directory mode and must not be emitted:\n%s", conf)
+	}
+	if strings.Contains(conf, "fruit:aapl = yes") {
+		t.Errorf("fruit:aapl = yes belongs in [global], not share section:\n%s", conf)
+	}
+	if !strings.Contains(conf, "fruit:metadata = stream") {
+		t.Errorf("expected fruit:metadata = stream for Time Machine share:\n%s", conf)
 	}
 	if !strings.Contains(conf, "directory mask = 2775") {
 		t.Errorf("expected directory mask = 2775, got:\n%s", conf)
+	}
+
+	guestConf := m.generateSmbConfig(&SmbShare{Name: "Public", Path: "/mnt/DATA/pub", GuestOk: true})
+	if strings.Contains(guestConf, "force user = root") || !strings.Contains(guestConf, "force user = nobody") {
+		t.Errorf("guest share must use 'force user = nobody' instead of root, got:\n%s", guestConf)
 	}
 }
 
@@ -228,6 +241,78 @@ func TestDeleteUser_RemovesFromSharesAndMultiClientNfsParser(t *testing.T) {
 	expMixed := parseNfsExportLine("/mnt/DATA/Mixed 192.168.1.0/24(rw,sync) 10.0.0.0/8(ro,sync)")
 	if expMixed == nil || expMixed.AllowedClients != "192.168.1.0/24(rw,sync) 10.0.0.0/8(ro,sync)" {
 		t.Fatalf("expected mixed-option NFS clients to be preserved verbatim, got %+v", expMixed)
+	}
+}
+
+func TestSecurity_VerifyUserPasswordAndPrivateShareDeletion(t *testing.T) {
+	m := NewManager(true, "", "")
+	if err := m.CreateUser("alice", "AliceSecret99!", "user"); err != nil {
+		t.Fatalf("CreateUser(alice) failed: %v", err)
+	}
+
+	// Regular SMB user password MUST NOT authenticate admin or root
+	if _, _, match := m.VerifyUserPassword("admin", "AliceSecret99!"); match {
+		t.Fatal("CRITICAL: regular SMB user password authenticated admin!")
+	}
+	if _, _, match := m.VerifyUserPassword("root", "AliceSecret99!"); match {
+		t.Fatal("CRITICAL: regular SMB user password authenticated root!")
+	}
+
+	// Private share restricted exclusively to alice
+	if err := m.SaveSmb(&SmbShare{
+		Name:       "AlicePrivate",
+		Path:       "/mnt/DATA/alice",
+		ValidUsers: []string{"alice"},
+		Enabled:    true,
+	}); err != nil {
+		t.Fatalf("SaveSmb failed: %v", err)
+	}
+
+	// Deleting alice MUST NOT widen AlicePrivate to @nasusers!
+	if err := m.DeleteUser("alice"); err != nil {
+		t.Fatalf("DeleteUser(alice) failed: %v", err)
+	}
+	conf := m.generateSmbConfig(m.smbShares["AlicePrivate"])
+	if strings.Contains(conf, "@nasusers") {
+		t.Fatalf("CRITICAL: deleting last user widened private share to @nasusers!\n%s", conf)
+	}
+	if !strings.Contains(conf, "valid users = root") {
+		t.Fatalf("expected private share to lock down to root, got:\n%s", conf)
+	}
+}
+
+func TestNfsSave_CommaClientsAndSymmetricReadOnlyToggle(t *testing.T) {
+	m := NewManager(true, "", "")
+
+	// 1. Comma-separated clients with per-client options inside parentheses must not split inside ()
+	exp := &NfsExport{
+		Path:           "/mnt/DATA/nfs-multi",
+		AllowedClients: "192.168.1.10(rw,sync), 192.168.1.20(ro,sync)",
+		Options:        "ro,sync,no_subtree_check",
+		ReadOnly:       false, // toggling back from ro -> rw!
+	}
+	if err := m.SaveNfs(exp); err != nil {
+		t.Fatalf("SaveNfs with per-client options failed: %v", err)
+	}
+	if exp.AllowedClients != "192.168.1.10(rw,sync) 192.168.1.20(ro,sync)" {
+		t.Fatalf("unexpected AllowedClients: %q", exp.AllowedClients)
+	}
+	if !strings.HasPrefix(exp.Options, "rw,") {
+		t.Fatalf("expected ReadOnly=false to toggle ro back to rw, got Options=%q", exp.Options)
+	}
+	if !exp.Enabled {
+		t.Fatal("expected SaveNfs to default Enabled=true")
+	}
+
+	// 2. parseSmbConfigFile must handle writable = no and skip comments
+	tmpConf := filepath.Join(t.TempDir(), "ro.conf")
+	raw := "# read only = no\n[ro]\n  path = /mnt/DATA/ro\n  writable = no\n  guest ok = true\n"
+	if err := os.WriteFile(tmpConf, []byte(raw), 0644); err != nil {
+		t.Fatal(err)
+	}
+	parsed := m.parseSmbConfigFile(tmpConf, "ro")
+	if parsed == nil || !parsed.ReadOnly || !parsed.GuestOk {
+		t.Fatalf("expected ReadOnly=true and GuestOk=true from writable=no/guest ok=true, got %+v", parsed)
 	}
 }
 

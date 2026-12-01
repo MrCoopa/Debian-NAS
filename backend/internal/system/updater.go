@@ -113,6 +113,18 @@ type UpdateManager struct {
 	fetchRemote func(ctx context.Context, localSHA string) (latest githubCommitResp, behind int, commits []UpdateCommit, err error)
 }
 
+func detectBinaryPath() string {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		if resolved, err2 := filepath.EvalSymlinks(exe); err2 == nil && resolved != "" {
+			exe = resolved
+		}
+		if filepath.Base(exe) == "nasd" {
+			return exe
+		}
+	}
+	return defaultBinaryPath
+}
+
 // NewUpdateManager initializes the GitHub update checker and starts the daily background check loop.
 func NewUpdateManager(mockMode bool) *UpdateManager {
 	repoDir := detectRepoDir()
@@ -125,7 +137,7 @@ func NewUpdateManager(mockMode bool) *UpdateManager {
 		repo:        defaultGithubRepo,
 		branch:      defaultGithubBranch,
 		repoDir:     repoDir,
-		binaryPath:  defaultBinaryPath,
+		binaryPath:  detectBinaryPath(),
 		serviceName: defaultServiceName,
 		statePath:   statePath,
 		httpClient:  &http.Client{Timeout: 15 * time.Second},
@@ -261,10 +273,21 @@ func (m *UpdateManager) CheckForUpdates() (UpdateStatus, error) {
 		m.mu.Unlock()
 		return st, fmt.Errorf("update installation already in progress")
 	}
+	if m.status.State == "CHECKING" {
+		st := m.status
+		m.mu.Unlock()
+		return st, fmt.Errorf("update check already in progress")
+	}
 	if !m.mockMode {
 		m.refreshLocalCommitLocked()
 	}
 	localSHA := m.status.CurrentCommit
+	localMsg := m.status.CurrentMessage
+	repoDir := m.repoDir
+	branch := m.branch
+	runGit := m.runGitFn
+	fetchFn := m.fetchRemote
+	isMock := m.mockMode
 	m.status.State = "CHECKING"
 	m.status.StepMessage = "Checking GitHub for updates..."
 	m.status.LastError = ""
@@ -278,19 +301,34 @@ func (m *UpdateManager) CheckForUpdates() (UpdateStatus, error) {
 	var commits []UpdateCommit
 	var err error
 
-	if m.mockMode && m.fetchRemote == nil {
+	if isMock && fetchFn == nil {
 		latest = githubCommitResp{SHA: localSHA}
-		latest.Commit.Message = m.status.CurrentMessage
+		latest.Commit.Message = localMsg
 		latest.Commit.Author.Date = time.Now()
-	} else if m.mockMode && m.status.CurrentCommit != "" && m.fetchRemote != nil {
-		// In unit tests fetchRemote can be overridden; otherwise in standard mock mode keep current as latest unless custom overridden.
-		latest, behind, commits, err = m.fetchRemote(ctx, localSHA)
 	} else {
-		latest, behind, commits, err = m.fetchRemote(ctx, localSHA)
+		latest, behind, commits, err = fetchFn(ctx, localSHA)
+	}
+
+	latestSHA := strings.TrimSpace(latest.SHA)
+	isAvail := err == nil && latestSHA != "" && localSHA != "" && !strings.EqualFold(latestSHA, localSHA)
+	// Run git ancestor check OUTSIDE m.mu.Lock() so we never hold the mutex over network/git calls.
+	if isAvail && len(commits) == 0 && behind == 0 && !isMock && runGit != nil {
+		gCtx, gCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = runGit(gCtx, repoDir, "fetch", "origin", branch)
+		if _, ancErr := runGit(gCtx, repoDir, "merge-base", "--is-ancestor", latestSHA, "HEAD"); ancErr == nil {
+			isAvail = false
+		}
+		gCancel()
 	}
 
 	now := time.Now()
 	m.mu.Lock()
+	// Do not clobber an installation that started while CheckForUpdates was in flight!
+	if m.status.State == "INSTALLING" || m.status.State == "RESTARTING" {
+		st := m.status
+		m.mu.Unlock()
+		return st, nil
+	}
 	m.status.LastCheckedAt = now
 	m.status.NextCheckAt = now.Add(dailyCheckInterval)
 
@@ -304,7 +342,7 @@ func (m *UpdateManager) CheckForUpdates() (UpdateStatus, error) {
 		return st, err
 	}
 
-	m.status.LatestCommit = strings.TrimSpace(latest.SHA)
+	m.status.LatestCommit = latestSHA
 	if len(m.status.LatestCommit) >= 7 {
 		m.status.LatestShort = m.status.LatestCommit[:7]
 	} else {
@@ -318,23 +356,6 @@ func (m *UpdateManager) CheckForUpdates() (UpdateStatus, error) {
 	}
 	m.status.PendingCommits = commits
 	m.status.CommitsBehind = behind
-
-	isAvail := m.status.LatestCommit != "" && m.status.CurrentCommit != "" && !strings.EqualFold(m.status.LatestCommit, m.status.CurrentCommit)
-	// Also make sure if local is ahead of origin/main (unlikely on NAS appliance) we check behind > 0 when compare succeeded
-	if isAvail && len(commits) == 0 && behind == 0 {
-		// When compare endpoint succeeded with 0 behind commits, check if local already contains remote
-		if !m.mockMode && m.runGitFn != nil {
-			gCtx, gCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, _ = m.runGitFn(gCtx, m.repoDir, "fetch", "origin", m.branch)
-			if ancErr := func() error {
-				_, e := m.runGitFn(gCtx, m.repoDir, "merge-base", "--is-ancestor", m.status.LatestCommit, "HEAD")
-				return e
-			}(); ancErr == nil {
-				isAvail = false
-			}
-			gCancel()
-		}
-	}
 
 	m.status.UpdateAvailable = isAvail
 	var notifyCb func(UpdateStatus)
@@ -421,6 +442,10 @@ func (m *UpdateManager) executeInstall() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	// Save previous HEAD SHA so we can roll back git if compilation fails.
+	prevSHA, _ := m.runGitFn(ctx, m.repoDir, "rev-parse", "HEAD")
+	prevSHA = strings.TrimSpace(prevSHA)
+
 	// 1. Fetch and fast-forward pull from GitHub
 	m.appendInstallLog("Fetching updates from GitHub...", "Running git fetch origin "+m.branch)
 	if out, err := m.runGitFn(ctx, m.repoDir, "fetch", "origin", m.branch); err != nil {
@@ -437,18 +462,21 @@ func (m *UpdateManager) executeInstall() {
 		m.appendInstallLog("", pullOut)
 	}
 
-	m.mu.Lock()
-	m.refreshLocalCommitLocked()
-	m.mu.Unlock()
-
-	// 2. Build binary atomically and trigger service restart
+	// 2. Build binary atomically before marking commit updated; roll back git HEAD if build fails.
 	m.appendInstallLog("Compiling new nasd binary (this takes ~10-20s)...", "Building "+m.binaryPath)
 	if err := m.buildAndRun(ctx); err != nil {
+		if prevSHA != "" {
+			_, _ = m.runGitFn(ctx, m.repoDir, "reset", "--hard", prevSHA)
+		}
+		m.mu.Lock()
+		m.refreshLocalCommitLocked()
+		m.mu.Unlock()
 		m.failInstall(err.Error())
 		return
 	}
 
 	m.mu.Lock()
+	m.refreshLocalCommitLocked()
 	m.status.UpdateAvailable = false
 	m.status.CommitsBehind = 0
 	m.status.PendingCommits = nil
@@ -464,8 +492,8 @@ func (m *UpdateManager) executeInstall() {
 		time.Sleep(1200 * time.Millisecond)
 		rCtx, rCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer rCancel()
-		if err := exec.CommandContext(rCtx, "systemctl", "restart", svc).Run(); err != nil {
-			log.Printf("[UPDATER] systemctl restart %s failed: %v", svc, err)
+		if out, err := exec.CommandContext(rCtx, "systemctl", "restart", svc).CombinedOutput(); err != nil {
+			m.failInstall(fmt.Sprintf("systemctl restart %s failed: %v (%s)", svc, err, strings.TrimSpace(string(out))))
 		}
 	}(m.serviceName)
 }
@@ -517,7 +545,7 @@ func (m *UpdateManager) defaultBuildAndRestart(ctx context.Context) error {
 func (m *UpdateManager) defaultFetchGithubRemote(ctx context.Context, localSHA string) (githubCommitResp, int, []UpdateCommit, error) {
 	if m.mockMode {
 		return githubCommitResp{
-			SHA: m.status.CurrentCommit,
+			SHA: localSHA,
 		}, 0, nil, nil
 	}
 
@@ -557,7 +585,7 @@ func (m *UpdateManager) defaultFetchGithubRemote(ctx context.Context, localSHA s
 				defer cmpResp.Body.Close()
 				if cmpResp.StatusCode == http.StatusOK {
 					var cmp githubCompareResp
-					if cmpBody, err := io.ReadAll(io.LimitReader(cmpResp.Body, 512*1024)); err == nil && json.Unmarshal(cmpBody, &cmp) == nil {
+					if cmpBody, err := io.ReadAll(io.LimitReader(cmpResp.Body, 4*1024*1024)); err == nil && json.Unmarshal(cmpBody, &cmp) == nil {
 						behind = cmp.AheadBy
 						// Show newest commits first (max 15)
 						for i := len(cmp.Commits) - 1; i >= 0 && len(pending) < 15; i-- {
@@ -578,6 +606,46 @@ func (m *UpdateManager) defaultFetchGithubRemote(ctx context.Context, localSHA s
 								Author:  c.Commit.Author.Name,
 								Date:    dateStr,
 							})
+						}
+					}
+				}
+			}
+		}
+		// Fallback to lightweight /commits list if /compare diff exceeded size or failed
+		if len(pending) == 0 {
+			listURL := fmt.Sprintf("https://api.github.com/repos/%s/commits?sha=%s&per_page=15", m.repo, m.branch)
+			if lReq, lErr := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil); lErr == nil {
+				lReq.Header.Set("Accept", "application/vnd.github.v3+json")
+				lReq.Header.Set("User-Agent", "DebianNAS-Updater/1.0")
+				if lResp, err := m.httpClient.Do(lReq); err == nil {
+					defer lResp.Body.Close()
+					if lResp.StatusCode == http.StatusOK {
+						var list []githubCommitResp
+						if lBody, err := io.ReadAll(io.LimitReader(lResp.Body, 512*1024)); err == nil && json.Unmarshal(lBody, &list) == nil {
+							for _, c := range list {
+								if strings.EqualFold(c.SHA, localSHA) {
+									break
+								}
+								short := c.SHA
+								if len(short) > 7 {
+									short = short[:7]
+								}
+								firstLine := strings.SplitN(strings.TrimSpace(c.Commit.Message), "\n", 2)[0]
+								dateStr := ""
+								if !c.Commit.Author.Date.IsZero() {
+									dateStr = c.Commit.Author.Date.Local().Format("2006-01-02 15:04")
+								}
+								pending = append(pending, UpdateCommit{
+									SHA:     c.SHA,
+									Short:   short,
+									Message: firstLine,
+									Author:  c.Commit.Author.Name,
+									Date:    dateStr,
+								})
+							}
+							if behind == 0 {
+								behind = len(pending)
+							}
 						}
 					}
 				}

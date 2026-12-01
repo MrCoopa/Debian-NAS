@@ -1,4 +1,4 @@
-<div id="cloudsync-container" hx-get="/ui/partials/cloudsync" hx-trigger="every 10s [currentTab === 'protection' && !document.hidden], cloudSyncUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
+<div id="cloudsync-container" hx-get="/ui/partials/cloudsync" hx-trigger="every 10s [currentTab === 'protection' && !document.hidden], nasRefresh, cloudSyncUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
   <!-- 1. CLOUD CREDENTIALS (RCLONE REMOTES) -->
   <div class="table-card" style="margin-top: 1.5rem;">
     <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 1rem;">

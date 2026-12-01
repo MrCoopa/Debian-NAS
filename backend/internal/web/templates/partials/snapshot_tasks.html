@@ -1,5 +1,5 @@
 {{define "partials/snapshot_tasks.html"}}
-<div id="snapshot-tasks-container" class="table-card" hx-get="/ui/partials/snapshot-tasks" hx-trigger="every 10s [currentTab === 'protection' && !document.hidden], snapshotTaskUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML" style="margin-bottom: 1.5rem; background: #1e1e1e; border-color: #2f2f2f;">
+<div id="snapshot-tasks-container" class="table-card" hx-get="/ui/partials/snapshot-tasks" hx-trigger="every 10s [currentTab === 'protection' && !document.hidden], nasRefresh, snapshotTaskUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML" style="margin-bottom: 1.5rem; background: #1e1e1e; border-color: #2f2f2f;">
   <div class="table-header" style="padding: 1rem 1.25rem; border-bottom: 1px solid #2f2f2f; display: flex; justify-content: space-between; align-items: center;">
     <div style="display: flex; align-items: center; gap: 0.5rem;">
       <h3 style="margin: 0; font-size: 1.05rem; font-weight: 600; color: #f8fafc;">Periodic Snapshot Tasks</h3>
@@ -100,7 +100,16 @@
                 <span>▶ Run Now</span>
               </button>
               <button type="button"
-                      @click.stop="openSnapTaskMenuId = ''; openEditSnapTask('{{.ID}}', '{{.Dataset}}', {{.Recursive}}, {{.LifetimeValue}}, '{{.LifetimeUnit}}', '{{.NamingSchema}}', '{{.Schedule}}', '{{.FrequencyText}}', {{.Enabled}})"
+                      data-snap-id="{{.ID}}"
+                      data-snap-dataset="{{.Dataset}}"
+                      data-snap-recursive="{{.Recursive}}"
+                      data-snap-lifetime-value="{{.LifetimeValue}}"
+                      data-snap-lifetime-unit="{{.LifetimeUnit}}"
+                      data-snap-naming-schema="{{.NamingSchema}}"
+                      data-snap-schedule="{{.Schedule}}"
+                      data-snap-frequency-text="{{.FrequencyText}}"
+                      data-snap-enabled="{{.Enabled}}"
+                      @click.stop="openSnapTaskMenuId = ''; openEditSnapTask($el.dataset.snapId, $el.dataset.snapDataset, $el.dataset.snapRecursive === 'true', Number($el.dataset.snapLifetimeValue) || 2, $el.dataset.snapLifetimeUnit, $el.dataset.snapNamingSchema, $el.dataset.snapSchedule, $el.dataset.snapFrequencyText, $el.dataset.snapEnabled === 'true')"
                       style="display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.5rem 0.9rem; background: transparent; border: none; color: #e2e8f0; font-size: 0.83rem; cursor: pointer; text-align: left;"
                       onmouseover="this.style.background='#334155'" onmouseout="this.style.background='transparent'">
                 <span>✎ Edit</span>

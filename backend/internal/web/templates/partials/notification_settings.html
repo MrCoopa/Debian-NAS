@@ -119,7 +119,7 @@
                 <option value="pushover" {{if eq .NotifyConfig.Pushover.Sound "pushover"}}selected{{end}}>Pushover (Default)</option>
                 <option value="siren" {{if eq .NotifyConfig.Pushover.Sound "siren"}}selected{{end}}>Siren</option>
                 <option value="cosmic" {{if eq .NotifyConfig.Pushover.Sound "cosmic"}}selected{{end}}>Cosmic</option>
-                <option value="Mechanical" {{if eq .NotifyConfig.Pushover.Sound "Mechanical"}}selected{{end}}>Mechanical</option>
+                <option value="mechanical" {{if or (eq .NotifyConfig.Pushover.Sound "mechanical") (eq .NotifyConfig.Pushover.Sound "Mechanical")}}selected{{end}}>Mechanical</option>
                 <option value="none" {{if eq .NotifyConfig.Pushover.Sound "none"}}selected{{end}}>Silent (None)</option>
               </select>
             </div>

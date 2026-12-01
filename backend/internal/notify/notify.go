@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -140,6 +143,7 @@ type Manager struct {
 	cfg         Config
 	lastSent    map[string]time.Time
 	history     []DeliveryLog
+	httpClient  *http.Client
 	sendEmailFn func(cfg EmailConfig, subject, body string) error
 	sendPushFn  func(cfg PushoverConfig, title, message, severity string) error
 }
@@ -154,6 +158,7 @@ func NewManager(mockMode bool, configPath string) *Manager {
 		configPath: configPath,
 		cfg:        DefaultConfig(),
 		lastSent:   make(map[string]time.Time),
+		httpClient: &http.Client{Timeout: 15 * time.Second},
 	}
 	m.sendEmailFn = m.sendEmailSMTP
 	m.sendPushFn = m.sendPushoverHTTP
@@ -201,7 +206,11 @@ func (m *Manager) saveConfigLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.configPath, data, 0600)
+	tmpPath := m.configPath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, m.configPath)
 }
 
 // GetConfig returns a copy of the current configuration (with secrets intact for internal use).
@@ -243,6 +252,15 @@ func (m *Manager) HasPushoverToken() bool {
 func (m *Manager) SaveConfig(next Config) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	next.Email.SMTPHost = strings.TrimSpace(next.Email.SMTPHost)
+	next.Email.Username = strings.TrimSpace(next.Email.Username)
+	next.Email.FromAddress = strings.TrimSpace(next.Email.FromAddress)
+	next.Email.ToAddress = strings.TrimSpace(next.Email.ToAddress)
+	next.Pushover.UserKey = strings.TrimSpace(next.Pushover.UserKey)
+	next.Pushover.AppToken = strings.TrimSpace(next.Pushover.AppToken)
+	next.Pushover.Device = strings.TrimSpace(next.Pushover.Device)
+	next.Pushover.Sound = strings.ToLower(strings.TrimSpace(next.Pushover.Sound))
 
 	if next.Email.Password == "" && m.cfg.Email.Password != "" {
 		next.Email.Password = m.cfg.Email.Password
@@ -347,6 +365,11 @@ func (m *Manager) Notify(eventKey EventKey, dedupKey, title, message, severity s
 		if cooldown <= 0 {
 			cooldown = 6 * time.Hour
 		}
+		for k, ts := range m.lastSent {
+			if now.Sub(ts) >= cooldown {
+				delete(m.lastSent, k)
+			}
+		}
 		if last, ok := m.lastSent[dedupKey]; ok && now.Sub(last) < cooldown {
 			m.mu.Unlock()
 			return
@@ -355,22 +378,41 @@ func (m *Manager) Notify(eventKey EventKey, dedupKey, title, message, severity s
 	}
 	m.mu.Unlock()
 
+	runDispatch := func() {
+		if !m.dispatch(cfg, string(eventKey), title, message, severity) && dedupKey != "" {
+			// All enabled channels failed — roll back cooldown so a transient outage does not silence alerts for hours!
+			m.mu.Lock()
+			if ts, ok := m.lastSent[dedupKey]; ok && ts.Equal(now) {
+				delete(m.lastSent, dedupKey)
+			}
+			m.mu.Unlock()
+		}
+	}
+
 	if m.mockMode {
-		m.dispatch(cfg, string(eventKey), title, message, severity)
+		runDispatch()
 	} else {
-		go m.dispatch(cfg, string(eventKey), title, message, severity)
+		go runDispatch()
 	}
 }
 
-func (m *Manager) dispatch(cfg Config, eventLabel, title, message, severity string) {
+func (m *Manager) dispatch(cfg Config, eventLabel, title, message, severity string) bool {
+	deliveredAny := false
 	if cfg.Email.Enabled {
 		err := m.sendEmail(cfg.Email, title, message, severity)
 		m.recordDelivery("Email", eventLabel, title, message, severity, err)
+		if err == nil {
+			deliveredAny = true
+		}
 	}
 	if cfg.Pushover.Enabled {
 		err := m.sendPushover(cfg.Pushover, title, message, severity)
 		m.recordDelivery("Pushover", eventLabel, title, message, severity, err)
+		if err == nil {
+			deliveredAny = true
+		}
 	}
+	return deliveredAny
 }
 
 func (m *Manager) recordDelivery(channel, eventLabel, title, message, severity string, err error) {
@@ -403,7 +445,26 @@ func (m *Manager) SendTestChannel(channel string) error {
 	m.mu.RLock()
 	cfg := m.cfg
 	m.mu.RUnlock()
+	return m.sendTestWithConfig(channel, cfg)
+}
 
+// SendTestChannelWithConfig tests a channel using transient form settings without persisting them.
+// Empty secrets fall back to the currently saved credentials.
+func (m *Manager) SendTestChannelWithConfig(channel string, override Config) error {
+	m.mu.RLock()
+	saved := m.cfg
+	m.mu.RUnlock()
+
+	if override.Email.Password == "" {
+		override.Email.Password = saved.Email.Password
+	}
+	if override.Pushover.AppToken == "" {
+		override.Pushover.AppToken = saved.Pushover.AppToken
+	}
+	return m.sendTestWithConfig(channel, override)
+}
+
+func (m *Manager) sendTestWithConfig(channel string, cfg Config) error {
 	title := "DebianNAS Test Notification"
 	msg := fmt.Sprintf("This is a test notification from your DebianNAS appliance (%s).", time.Now().Format("2006-01-02 15:04:05"))
 
@@ -465,32 +526,91 @@ func (m *Manager) sendPushover(cfg PushoverConfig, title, message, severity stri
 	return nil
 }
 
-func (m *Manager) sendEmailSMTP(cfg EmailConfig, subject, body string) error {
-	addr := fmt.Sprintf("%s:%d", cfg.SMTPHost, cfg.SMTPPort)
-	var recipients []string
+func stripHeaderCRLF(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ", "\x00", "").Replace(s))
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(r[:maxRunes])
+	}
+	return string(r[:maxRunes-3]) + "..."
+}
+
+func buildEmailMessage(cfg EmailConfig, subject, body string) (envelopeFrom string, recipients []string, rawMsg string, err error) {
+	fromRaw := stripHeaderCRLF(cfg.FromAddress)
+	if fromRaw == "" {
+		fromRaw = stripHeaderCRLF(cfg.Username)
+	}
+	if fromRaw == "" {
+		fromRaw = "debian-nas@localhost"
+	}
+	var fromHeader string
+	if parsed, parseErr := mail.ParseAddress(fromRaw); parseErr == nil && parsed.Address != "" {
+		envelopeFrom = parsed.Address
+		if parsed.Name != "" {
+			fromHeader = parsed.String()
+		} else {
+			fromHeader = (&mail.Address{Name: "DebianNAS", Address: parsed.Address}).String()
+		}
+	} else {
+		if strings.ContainsAny(fromRaw, " \t<>") {
+			return "", nil, "", fmt.Errorf("invalid From email address '%s'", fromRaw)
+		}
+		envelopeFrom = fromRaw
+		fromHeader = fmt.Sprintf("DebianNAS <%s>", fromRaw)
+	}
+
 	for _, r := range strings.Split(cfg.ToAddress, ",") {
-		r = strings.TrimSpace(r)
-		if r != "" {
+		r = stripHeaderCRLF(r)
+		if r == "" {
+			continue
+		}
+		if parsed, parseErr := mail.ParseAddress(r); parseErr == nil && parsed.Address != "" {
+			recipients = append(recipients, parsed.Address)
+		} else if !strings.ContainsAny(r, " \t<>") && strings.Contains(r, "@") {
 			recipients = append(recipients, r)
+		} else {
+			return "", nil, "", fmt.Errorf("invalid recipient email address '%s'", r)
 		}
 	}
 	if len(recipients) == 0 {
-		return fmt.Errorf("no valid recipient email addresses")
+		return "", nil, "", fmt.Errorf("no valid recipient email addresses")
 	}
 
+	cleanSubject := stripHeaderCRLF(subject)
+	encodedSubject := mime.QEncoding.Encode("utf-8", cleanSubject)
+
 	msg := strings.Builder{}
-	msg.WriteString(fmt.Sprintf("From: DebianNAS <%s>\r\n", cfg.FromAddress))
+	msg.WriteString(fmt.Sprintf("From: %s\r\n", fromHeader))
 	msg.WriteString(fmt.Sprintf("To: %s\r\n", strings.Join(recipients, ", ")))
-	msg.WriteString(fmt.Sprintf("Subject: %s\r\n", subject))
+	msg.WriteString(fmt.Sprintf("Subject: %s\r\n", encodedSubject))
 	msg.WriteString(fmt.Sprintf("Date: %s\r\n", time.Now().Format(time.RFC1123Z)))
 	msg.WriteString("MIME-Version: 1.0\r\n")
 	msg.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
 	msg.WriteString(body + "\r\n")
+	return envelopeFrom, recipients, msg.String(), nil
+}
+
+func (m *Manager) sendEmailSMTP(cfg EmailConfig, subject, body string) error {
+	host := strings.TrimSpace(cfg.SMTPHost)
+	addr := net.JoinHostPort(host, strconv.Itoa(cfg.SMTPPort))
+
+	envelopeFrom, recipients, rawMsg, err := buildEmailMessage(cfg, subject, body)
+	if err != nil {
+		return err
+	}
 
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	var conn net.Conn
-	var err error
-	tlsCfg := &tls.Config{ServerName: cfg.SMTPHost}
+	tlsCfg := &tls.Config{ServerName: host}
 
 	if cfg.SMTPPort == 465 {
 		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
@@ -503,28 +623,30 @@ func (m *Manager) sendEmailSMTP(cfg EmailConfig, subject, body string) error {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 
-	client, err := smtp.NewClient(conn, cfg.SMTPHost)
+	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		return fmt.Errorf("SMTP handshake failed: %w", err)
 	}
 	defer client.Close()
 
 	if cfg.UseTLS && cfg.SMTPPort != 465 {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(tlsCfg); err != nil {
-				return fmt.Errorf("STARTTLS failed: %w", err)
-			}
+		ok, _ := client.Extension("STARTTLS")
+		if !ok {
+			return fmt.Errorf("SMTP server %s does not support STARTTLS (refusing plaintext fallback while UseTLS is enabled)", addr)
+		}
+		if err := client.StartTLS(tlsCfg); err != nil {
+			return fmt.Errorf("STARTTLS failed: %w", err)
 		}
 	}
 
 	if cfg.Username != "" && cfg.Password != "" {
-		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.SMTPHost)
+		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, host)
 		if err := client.Auth(auth); err != nil {
 			return fmt.Errorf("SMTP authentication failed: %w", err)
 		}
 	}
 
-	if err := client.Mail(cfg.FromAddress); err != nil {
+	if err := client.Mail(envelopeFrom); err != nil {
 		return fmt.Errorf("SMTP MAIL FROM failed: %w", err)
 	}
 	for _, rcpt := range recipients {
@@ -536,7 +658,7 @@ func (m *Manager) sendEmailSMTP(cfg EmailConfig, subject, body string) error {
 	if err != nil {
 		return fmt.Errorf("SMTP DATA failed: %w", err)
 	}
-	if _, err := w.Write([]byte(msg.String())); err != nil {
+	if _, err := w.Write([]byte(rawMsg)); err != nil {
 		return fmt.Errorf("SMTP write failed: %w", err)
 	}
 	if err := w.Close(); err != nil {
@@ -546,26 +668,44 @@ func (m *Manager) sendEmailSMTP(cfg EmailConfig, subject, body string) error {
 	return nil
 }
 
-func (m *Manager) sendPushoverHTTP(cfg PushoverConfig, title, message, severity string) error {
+func buildPushoverForm(cfg PushoverConfig, title, message, severity string) url.Values {
 	priority := cfg.Priority
 	if severity == "error" && priority < 1 {
 		priority = 1 // Escalate critical errors to High Priority
 	}
+	if priority < -2 {
+		priority = -2
+	} else if priority > 2 {
+		priority = 2
+	}
 	form := url.Values{
-		"token":    {cfg.AppToken},
-		"user":     {cfg.UserKey},
-		"title":    {fmt.Sprintf("[DebianNAS] %s", title)},
-		"message":  {message},
-		"priority": {fmt.Sprintf("%d", priority)},
+		"token":    {strings.TrimSpace(cfg.AppToken)},
+		"user":     {strings.TrimSpace(cfg.UserKey)},
+		"title":    {truncateRunes(fmt.Sprintf("[DebianNAS] %s", title), 250)},
+		"message":  {truncateRunes(message, 1024)},
+		"priority": {strconv.Itoa(priority)},
 	}
-	if cfg.Device != "" {
-		form.Set("device", cfg.Device)
+	if priority == 2 {
+		// Emergency priority requires retry (>=30s) and expire (<=10800s) parameters per Pushover API.
+		form.Set("retry", "60")
+		form.Set("expire", "3600")
 	}
-	if cfg.Sound != "" {
-		form.Set("sound", cfg.Sound)
+	if dev := strings.TrimSpace(cfg.Device); dev != "" {
+		form.Set("device", dev)
 	}
+	if snd := strings.ToLower(strings.TrimSpace(cfg.Sound)); snd != "" {
+		form.Set("sound", snd)
+	}
+	return form
+}
 
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+func (m *Manager) sendPushoverHTTP(cfg PushoverConfig, title, message, severity string) error {
+	form := buildPushoverForm(cfg, title, message, severity)
+
+	httpClient := m.httpClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 15 * time.Second}
+	}
 	resp, err := httpClient.PostForm("https://api.pushover.net/1/messages.json", form)
 	if err != nil {
 		return fmt.Errorf("Pushover request failed: %w", err)

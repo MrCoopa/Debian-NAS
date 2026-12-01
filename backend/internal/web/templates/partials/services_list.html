@@ -1,4 +1,4 @@
-<div id="services-container" hx-get="/ui/partials/services" hx-trigger="every 10s [currentTab === 'services' && !document.hidden], shareUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
+<div id="services-container" hx-get="/ui/partials/services" hx-trigger="every 10s [currentTab === 'services' && !document.hidden], nasRefresh, shareUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
   <div class="table-card">
     <div class="table-toolbar">
       <span class="toolbar-title">Core System Services &amp; Daemons</span>

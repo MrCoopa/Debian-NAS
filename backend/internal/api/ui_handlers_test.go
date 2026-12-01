@@ -77,23 +77,37 @@ func TestUI_RootAndPartials(t *testing.T) {
 		t.Fatalf("POST /login returned status %d, expected 303", submitRR.Code)
 	}
 	authCookie := submitRR.Result().Cookies()
-	var userCookie *http.Cookie
+	var userCookie, sessionCookie *http.Cookie
 	for _, c := range authCookie {
 		if c.Name == "nas_user" {
 			userCookie = c
-			break
+		} else if c.Name == "nas_session" {
+			sessionCookie = c
 		}
 	}
 	if userCookie == nil || userCookie.Value != "root" {
 		t.Fatalf("Expected nas_user cookie to be 'root', got: %v", userCookie)
 	}
+	if sessionCookie == nil || sessionCookie.Value == "" {
+		t.Fatalf("Expected nas_session cookie to be set, got: %v", sessionCookie)
+	}
 	if userCookie.MaxAge != 3*3600 {
 		t.Errorf("Expected nas_user cookie MaxAge to be 10800 (3h), got: %d", userCookie.MaxAge)
 	}
 
-	// 4. Authenticated Root Layout
+	// 4. Forged nas_user cookie without valid server-side session must redirect to /login
+	forgedReq := httptest.NewRequest("GET", "/", nil)
+	forgedReq.AddCookie(&http.Cookie{Name: "nas_user", Value: "root"})
+	forgedRR := httptest.NewRecorder()
+	handler.ServeHTTP(forgedRR, forgedReq)
+	if forgedRR.Code != http.StatusSeeOther || forgedRR.Header().Get("Location") != "/login" {
+		t.Fatalf("Expected forged nas_user cookie to redirect to /login, got %d (%s)", forgedRR.Code, forgedRR.Header().Get("Location"))
+	}
+
+	// 5. Authenticated Root Layout (with valid server-side session)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.AddCookie(userCookie)
+	req.AddCookie(sessionCookie)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 
@@ -1222,8 +1236,13 @@ func TestUI_LiveUsedDisplayAndPollingWiring(t *testing.T) {
 	handler := srv.Routes()
 
 	// 1. Root page must load /static/app.js so window.currentTab & nasRefreshTab are active on first paint.
+	sessToken, err := srv.createSession("root", "admin")
+	if err != nil {
+		t.Fatalf("createSession failed: %v", err)
+	}
 	rootReq := httptest.NewRequest("GET", "/", nil)
 	rootReq.AddCookie(&http.Cookie{Name: "nas_user", Value: "root"})
+	rootReq.AddCookie(&http.Cookie{Name: "nas_session", Value: sessToken})
 	rootRR := httptest.NewRecorder()
 	handler.ServeHTTP(rootRR, rootReq)
 	if rootRR.Code != http.StatusOK || !strings.Contains(rootRR.Body.String(), `<script src="/static/app.js"></script>`) {
@@ -1729,6 +1748,145 @@ func TestUI_SystemUpdatesCheckAndPartial(t *testing.T) {
 	handler.ServeHTTP(apiRR, apiReq)
 	if apiRR.Code != http.StatusOK || !strings.Contains(apiRR.Body.String(), "MrCoopa/Debian-NAS") {
 		t.Fatalf("GET /api/v1/system/updates unexpected response: %d %s", apiRR.Code, apiRR.Body.String())
+	}
+}
+
+func TestSecurity_AuthSessionBypassAndAdminRestriction(t *testing.T) {
+	srv := createTestServer(t)
+	srv.cfg.AuthToken = "super-secret-token"
+	handler := srv.Routes()
+
+	// Create a non-admin storage user
+	if err := srv.shares.CreateUser("smbuser", "userpass123", "user"); err != nil {
+		t.Fatalf("CreateUser failed: %v", err)
+	}
+
+	// 1. Forged nas_user cookie MUST NOT bypass /ui/partials/* or /api/v1/*
+	for _, ep := range []string{"/ui/partials/system", "/api/v1/system"} {
+		req := httptest.NewRequest("GET", ep, nil)
+		req.AddCookie(&http.Cookie{Name: "nas_user", Value: "root"})
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for forged nas_user on %s, got %d", ep, rr.Code)
+		}
+	}
+
+	// 2. Non-admin SMB user MUST NOT be able to sign in to Web-UI
+	nonAdminForm := url.Values{"username": {"smbuser"}, "password": {"userpass123"}}
+	nonAdminReq := httptest.NewRequest("POST", "/login", strings.NewReader(nonAdminForm.Encode()))
+	nonAdminReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	nonAdminRR := httptest.NewRecorder()
+	handler.ServeHTTP(nonAdminRR, nonAdminReq)
+	if nonAdminRR.Code != http.StatusSeeOther || !strings.Contains(nonAdminRR.Header().Get("Location"), "error=forbidden") {
+		t.Fatalf("expected non-admin login to be rejected with error=forbidden, got %d %s", nonAdminRR.Code, nonAdminRR.Header().Get("Location"))
+	}
+
+	// 3. Admin login succeeds and issues valid server-side session token (not raw AuthToken)
+	adminForm := url.Values{"username": {"root"}, "password": {"super-secret-token"}}
+	adminReq := httptest.NewRequest("POST", "/login", strings.NewReader(adminForm.Encode()))
+	adminReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	adminRR := httptest.NewRecorder()
+	handler.ServeHTTP(adminRR, adminReq)
+	if adminRR.Code != http.StatusSeeOther || adminRR.Header().Get("Location") != "/" {
+		t.Fatalf("expected admin login redirect to /, got %d %s", adminRR.Code, adminRR.Header().Get("Location"))
+	}
+	var sessCookie *http.Cookie
+	for _, c := range adminRR.Result().Cookies() {
+		if c.Name == "nas_session" {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil || sessCookie.Value == "" || sessCookie.Value == srv.cfg.AuthToken {
+		t.Fatalf("expected opaque server-side nas_session cookie, got %v", sessCookie)
+	}
+
+	// Valid session grants access to protected partial and API
+	okReq := httptest.NewRequest("GET", "/ui/partials/system", nil)
+	okReq.AddCookie(sessCookie)
+	okRR := httptest.NewRecorder()
+	handler.ServeHTTP(okRR, okReq)
+	if okRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid session cookie, got %d", okRR.Code)
+	}
+
+	// 4. Logout revokes the server-side session
+	logoutReq := httptest.NewRequest("POST", "/api/v1/auth/logout", nil)
+	logoutReq.AddCookie(sessCookie)
+	logoutRR := httptest.NewRecorder()
+	handler.ServeHTTP(logoutRR, logoutReq)
+	if logoutRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 on logout, got %d", logoutRR.Code)
+	}
+	afterLogoutReq := httptest.NewRequest("GET", "/api/v1/system", nil)
+	afterLogoutReq.AddCookie(sessCookie)
+	afterLogoutRR := httptest.NewRecorder()
+	handler.ServeHTTP(afterLogoutRR, afterLogoutReq)
+	if afterLogoutRR.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout, got %d", afterLogoutRR.Code)
+	}
+}
+
+func TestSecurity_OriginAndBenchmarkValidation(t *testing.T) {
+	if isAllowedOrigin("http://localhost:80.evil.com", "nas.local:8080") {
+		t.Fatal("expected http://localhost:80.evil.com to be rejected")
+	}
+	if !isAllowedOrigin("http://localhost:8080", "nas.local:8080") {
+		t.Fatal("expected http://localhost:8080 to be allowed")
+	}
+	if !isAllowedOrigin("http://nas.local:8080", "nas.local:8080") {
+		t.Fatal("expected exact matching host to be allowed")
+	}
+
+	srv := createTestServer(t)
+	handler := srv.Routes()
+	req := httptest.NewRequest("POST", "/api/v1/storage/benchmark", strings.NewReader(`{"target":"/dev/sda:/tmp/x","size_mb":64}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for colon-injected benchmark target, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestUI_TestNotificationDoesNotOverwriteSavedConfig(t *testing.T) {
+	srv := createTestServer(t)
+	handler := srv.Routes()
+
+	// Save initial config with email enabled and a known SMTP host
+	saveForm := url.Values{
+		"email_enabled": {"on"},
+		"smtp_host":     {"smtp.original.example"},
+		"smtp_port":     {"587"},
+		"smtp_to":       {"admin@original.example"},
+	}
+	saveReq := httptest.NewRequest("POST", "/ui/actions/notifications/save", strings.NewReader(saveForm.Encode()))
+	saveReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	saveRR := httptest.NewRecorder()
+	handler.ServeHTTP(saveRR, saveReq)
+	if saveRR.Code != http.StatusOK {
+		t.Fatalf("save notification config failed: %d", saveRR.Code)
+	}
+
+	// Test with transient modified SMTP host
+	testForm := url.Values{
+		"email_enabled": {"on"},
+		"smtp_host":     {"smtp.transient-test.example"},
+		"smtp_port":     {"587"},
+		"smtp_to":       {"test@transient.example"},
+	}
+	testReq := httptest.NewRequest("POST", "/ui/actions/notifications/test?channel=email", strings.NewReader(testForm.Encode()))
+	testReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	testRR := httptest.NewRecorder()
+	handler.ServeHTTP(testRR, testReq)
+	if testRR.Code != http.StatusOK {
+		t.Fatalf("test notification channel failed: %d", testRR.Code)
+	}
+
+	// Persisted config must remain untouched
+	cfg := srv.notify.GetSafeConfig()
+	if cfg.Email.SMTPHost != "smtp.original.example" {
+		t.Fatalf("expected persisted SMTPHost 'smtp.original.example', got %q", cfg.Email.SMTPHost)
 	}
 }
 

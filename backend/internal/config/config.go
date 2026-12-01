@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -43,7 +44,9 @@ func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			_ = SaveConfig(path, cfg)
+			if saveErr := SaveConfig(path, cfg); saveErr != nil {
+				log.Printf("[WARN] Could not write default config to %s: %v", path, saveErr)
+			}
 			return cfg, nil
 		}
 		return nil, err
@@ -62,5 +65,9 @@ func SaveConfig(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

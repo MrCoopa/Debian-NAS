@@ -14,8 +14,14 @@ var (
 	snapNameRegex    = regexp.MustCompile(`^[a-zA-Z0-9_.:-]+$`)
 	usernameRegex    = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	shareNameRegex   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$`)
-	devicePathRegex  = regexp.MustCompile(`^/dev/([a-zA-Z0-9._:+/-]+)$`)
-	nfsClientRegex   = regexp.MustCompile(`^[A-Za-z0-9.*:/@_-]+$`)
+	devicePathRegex   = regexp.MustCompile(`^/dev/([a-zA-Z0-9._:+/-]+)$`)
+	bareDeviceRegex   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	nfsClientRegex    = regexp.MustCompile(`^[A-Za-z0-9.*:/@_-]+$`)
+	digitsRegex       = regexp.MustCompile(`^[0-9]+$`)
+	nfsFsidRegex      = regexp.MustCompile(`^(root|[0-9]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
+	zstdLevelRegex    = regexp.MustCompile(`^zstd-([1-9]|1[0-9])$`)
+	zstdFastRegex     = regexp.MustCompile(`^zstd-fast-([1-9]|[1-9][0-9]|[1-9][0-9]{2}|1000)$`)
+	quotaSizeRegex    = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?\s*([kmgtpe](ib|b)?)?$`)
 
 	reservedPoolNames = map[string]bool{
 		"mirror": true, "raidz": true, "raidz1": true, "raidz2": true, "raidz3": true,
@@ -67,7 +73,14 @@ var (
 	}
 )
 
+func containsControlChars(s string) bool {
+	return strings.ContainsAny(s, "\n\r\x00")
+}
+
 func PoolName(name string) error {
+	if containsControlChars(name) {
+		return errors.New("pool name contains invalid control characters")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("pool name cannot be empty")
@@ -85,6 +98,9 @@ func PoolName(name string) error {
 }
 
 func DatasetName(name string) error {
+	if containsControlChars(name) {
+		return errors.New("dataset name contains invalid control characters")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("dataset name cannot be empty")
@@ -122,6 +138,9 @@ func SnapshotName(dataset, snapName string) error {
 	if err := DatasetName(dataset); err != nil {
 		return err
 	}
+	if containsControlChars(snapName) {
+		return errors.New("snapshot name contains invalid control characters")
+	}
 	snapName = strings.TrimSpace(snapName)
 	if snapName == "" {
 		return errors.New("snapshot name cannot be empty")
@@ -136,6 +155,9 @@ func SnapshotName(dataset, snapName string) error {
 }
 
 func Username(name string) error {
+	if containsControlChars(name) {
+		return errors.New("username contains invalid control characters")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("username cannot be empty")
@@ -157,13 +179,16 @@ func Password(pw string) error {
 	if len(pw) < 4 {
 		return errors.New("password must be at least 4 characters")
 	}
-	if strings.ContainsAny(pw, "\n\r\x00") {
+	if containsControlChars(pw) {
 		return errors.New("password cannot contain newline, carriage return, or null bytes")
 	}
 	return nil
 }
 
 func ShareName(name string) error {
+	if containsControlChars(name) {
+		return errors.New("share name contains invalid control characters")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("share name cannot be empty")
@@ -184,13 +209,16 @@ func ShareComment(comment string) error {
 	if len(comment) > 255 {
 		return errors.New("comment exceeds maximum length of 255 characters")
 	}
-	if strings.ContainsAny(comment, "\n\r\x00") {
+	if containsControlChars(comment) {
 		return errors.New("comment cannot contain newline, carriage return, or null bytes")
 	}
 	return nil
 }
 
 func SharePath(path string) error {
+	if containsControlChars(path) {
+		return errors.New("share path contains invalid control characters")
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return errors.New("share path cannot be empty")
@@ -198,8 +226,8 @@ func SharePath(path string) error {
 	if !strings.HasPrefix(path, "/") {
 		return fmt.Errorf("share path '%s' must be an absolute path starting with '/'", path)
 	}
-	if strings.ContainsAny(path, "\n\r\x00") {
-		return errors.New("share path contains invalid control characters")
+	if strings.ContainsAny(path, " \t#\"()") {
+		return errors.New("share path cannot contain whitespace, quotes, '#', or parentheses")
 	}
 
 	cleaned := filepath.ToSlash(filepath.Clean(path))
@@ -211,18 +239,16 @@ func SharePath(path string) error {
 	if len(parts) > 0 && forbiddenPaths["/"+parts[0]] {
 		return fmt.Errorf("share path '%s' cannot be created under system root directory '/%s'", path, parts[0])
 	}
-
-	// Must be under a storage mount (e.g. /mnt, /srv, /storage) or a custom root dataset pool
-	if !strings.HasPrefix(cleaned, "/mnt/") && !strings.HasPrefix(cleaned, "/srv/") && !strings.HasPrefix(cleaned, "/storage/") {
-		// If directly under root, it must not be empty or forbidden
-		if len(parts) == 0 || parts[0] == "" {
-			return errors.New("share path cannot be root directory '/'")
-		}
+	if cleaned == "/mnt" || cleaned == "/srv" || cleaned == "/storage" {
+		return fmt.Errorf("share path '%s' must point to a subdirectory under '%s'", path, cleaned)
 	}
 	return nil
 }
 
 func DevicePath(path string) error {
+	if containsControlChars(path) {
+		return errors.New("device path contains invalid control characters")
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return errors.New("device path cannot be empty")
@@ -230,9 +256,12 @@ func DevicePath(path string) error {
 	if strings.HasPrefix(path, "-") {
 		return errors.New("device path cannot start with a hyphen")
 	}
+	if strings.Contains(path, "..") || path == "." {
+		return errors.New("device path cannot contain '..'")
+	}
 	if !strings.HasPrefix(path, "/dev/") {
 		// Allow bare disk names (e.g. "sda", "nvme0n1") - convert conceptually
-		if regexp.MustCompile(`^[a-zA-Z0-9._-]+$`).MatchString(path) {
+		if bareDeviceRegex.MatchString(path) {
 			return nil
 		}
 		return fmt.Errorf("invalid device path '%s': must start with /dev/", path)
@@ -240,13 +269,13 @@ func DevicePath(path string) error {
 	if !devicePathRegex.MatchString(path) {
 		return fmt.Errorf("device path '%s' contains forbidden characters", path)
 	}
-	if strings.Contains(path, "..") {
-		return errors.New("device path cannot contain '..'")
-	}
 	return nil
 }
 
 func NfsClient(client string) error {
+	if containsControlChars(client) {
+		return errors.New("NFS client contains forbidden characters")
+	}
 	client = strings.TrimSpace(client)
 	if client == "" {
 		return errors.New("NFS client cannot be empty")
@@ -254,7 +283,7 @@ func NfsClient(client string) error {
 	if client == "*" {
 		return nil
 	}
-	if strings.ContainsAny(client, "\n\r\x00 \t()") {
+	if strings.ContainsAny(client, " \t()") {
 		return errors.New("NFS client contains forbidden characters")
 	}
 	if !nfsClientRegex.MatchString(client) {
@@ -264,12 +293,15 @@ func NfsClient(client string) error {
 }
 
 func NfsOptions(opts string) error {
+	if containsControlChars(opts) {
+		return errors.New("NFS options cannot contain newlines, carriage returns, or null bytes")
+	}
 	opts = strings.TrimSpace(opts)
 	if opts == "" {
 		return nil
 	}
-	if strings.ContainsAny(opts, "\n\r\x00()") {
-		return errors.New("NFS options cannot contain newlines, carriage returns, or parentheses")
+	if strings.ContainsAny(opts, "()") {
+		return errors.New("NFS options cannot contain parentheses")
 	}
 
 	parts := strings.Split(opts, ",")
@@ -278,7 +310,25 @@ func NfsOptions(opts string) error {
 		if opt == "" {
 			continue
 		}
-		if strings.HasPrefix(opt, "anonuid=") || strings.HasPrefix(opt, "anongid=") || strings.HasPrefix(opt, "fsid=") {
+		if strings.HasPrefix(opt, "anonuid=") {
+			val := strings.TrimPrefix(opt, "anonuid=")
+			if !digitsRegex.MatchString(val) {
+				return fmt.Errorf("invalid anonuid value '%s': must be numeric", val)
+			}
+			continue
+		}
+		if strings.HasPrefix(opt, "anongid=") {
+			val := strings.TrimPrefix(opt, "anongid=")
+			if !digitsRegex.MatchString(val) {
+				return fmt.Errorf("invalid anongid value '%s': must be numeric", val)
+			}
+			continue
+		}
+		if strings.HasPrefix(opt, "fsid=") {
+			val := strings.TrimPrefix(opt, "fsid=")
+			if !nfsFsidRegex.MatchString(val) {
+				return fmt.Errorf("invalid fsid value '%s': must be 'root', numeric, or UUID", val)
+			}
 			continue
 		}
 		if !allowedNfsOptions[opt] {
@@ -301,18 +351,18 @@ var validRecordSizes = map[string]bool{
 }
 
 func DatasetProperty(prop, value string) error {
+	if containsControlChars(prop) || containsControlChars(value) {
+		return errors.New("property name and value cannot contain newline, carriage return, or null bytes")
+	}
 	prop = strings.TrimSpace(strings.ToLower(prop))
 	if !allowedDatasetProps[prop] {
 		return fmt.Errorf("setting dataset property '%s' is not allowed or unsupported", prop)
-	}
-	if strings.ContainsAny(value, "\n\r\x00") {
-		return errors.New("property value cannot contain newline, carriage return, or null bytes")
 	}
 
 	valLower := strings.TrimSpace(strings.ToLower(value))
 	switch prop {
 	case "compression":
-		if !validCompressions[valLower] && !strings.HasPrefix(valLower, "zstd-") {
+		if !validCompressions[valLower] && !zstdLevelRegex.MatchString(valLower) && !zstdFastRegex.MatchString(valLower) {
 			return fmt.Errorf("invalid compression algorithm '%s'", value)
 		}
 	case "recordsize":
@@ -335,10 +385,21 @@ func DatasetProperty(prop, value string) error {
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("invalid readonly setting '%s': must be 'on' or 'off'", value)
 		}
+	case "snapdir":
+		if valLower != "hidden" && valLower != "visible" {
+			return fmt.Errorf("invalid snapdir setting '%s': must be 'hidden' or 'visible'", value)
+		}
+	case "sync":
+		if valLower != "standard" && valLower != "always" && valLower != "disabled" {
+			return fmt.Errorf("invalid sync setting '%s': must be 'standard', 'always', or 'disabled'", value)
+		}
+	case "redundant_metadata":
+		if valLower != "all" && valLower != "most" && valLower != "some" && valLower != "none" {
+			return fmt.Errorf("invalid redundant_metadata setting '%s'", value)
+		}
 	case "quota", "refquota", "reservation", "refreservation":
 		if valLower != "none" && valLower != "0" {
-			matched, _ := regexp.MatchString(`^[0-9]+(\.[0-9]+)?\s*([kmgtpe](ib|b)?)?$`, valLower)
-			if !matched {
+			if !quotaSizeRegex.MatchString(valLower) {
 				return fmt.Errorf("invalid %s value '%s': use e.g. '500G', '2T', or 'none'", prop, value)
 			}
 		}
@@ -347,17 +408,26 @@ func DatasetProperty(prop, value string) error {
 }
 
 func PoolProperty(prop, value string) error {
+	if containsControlChars(prop) || containsControlChars(value) {
+		return errors.New("property name and value cannot contain newline, carriage return, or null bytes")
+	}
 	prop = strings.TrimSpace(strings.ToLower(prop))
 	if !allowedPoolProps[prop] {
 		return fmt.Errorf("setting pool property '%s' is not allowed or unsupported", prop)
 	}
-	if strings.ContainsAny(value, "\n\r\x00") {
-		return errors.New("property value cannot contain newline, carriage return, or null bytes")
-	}
 	valLower := strings.TrimSpace(strings.ToLower(value))
-	if prop == "autotrim" || prop == "autoexpand" {
+	switch prop {
+	case "autotrim", "autoexpand":
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("invalid %s value '%s': must be 'on' or 'off'", prop, value)
+		}
+	case "failmode":
+		if valLower != "wait" && valLower != "continue" && valLower != "panic" {
+			return fmt.Errorf("invalid failmode value '%s': must be 'wait', 'continue', or 'panic'", value)
+		}
+	case "comment":
+		if len(value) > 255 {
+			return errors.New("pool comment exceeds maximum length of 255 characters")
 		}
 	}
 	return nil

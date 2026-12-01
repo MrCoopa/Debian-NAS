@@ -63,23 +63,48 @@ func normalizeLifetimeUnit(unit string) (string, error) {
 	}
 }
 
-func (t *SnapshotTask) retentionDuration() time.Duration {
+const maxRetentionYears = 100
+
+// retentionCutoff returns the exact expiration timestamp (now - lifetime) using calendar arithmetic
+// so large retention values (e.g. 300+ years) can never overflow int64 time.Duration.
+func (t *SnapshotTask) retentionCutoff(now time.Time) time.Time {
 	val := t.LifetimeValue
 	if val <= 0 {
 		val = 2
 	}
+	earliest := now.AddDate(-maxRetentionYears, 0, 0)
+	var cutoff time.Time
 	switch t.LifetimeUnit {
 	case "hour(s)":
-		return time.Duration(val) * time.Hour
+		if val > maxRetentionYears*365*24 {
+			return earliest
+		}
+		cutoff = now.Add(-time.Duration(val) * time.Hour)
 	case "day(s)":
-		return time.Duration(val) * 24 * time.Hour
+		if val > maxRetentionYears*365 {
+			return earliest
+		}
+		cutoff = now.AddDate(0, 0, -val)
 	case "month(s)":
-		return time.Duration(val) * 30 * 24 * time.Hour
+		if val > maxRetentionYears*12 {
+			return earliest
+		}
+		cutoff = now.AddDate(0, -val, 0)
 	case "year(s)":
-		return time.Duration(val) * 365 * 24 * time.Hour
+		if val > maxRetentionYears {
+			return earliest
+		}
+		cutoff = now.AddDate(-val, 0, 0)
 	default: // week(s)
-		return time.Duration(val) * 7 * 24 * time.Hour
+		if val > maxRetentionYears*52 {
+			return earliest
+		}
+		cutoff = now.AddDate(0, 0, -val*7)
 	}
+	if cutoff.Before(earliest) {
+		return earliest
+	}
+	return cutoff
 }
 
 // expandNamingSchema converts strftime tokens into a ZFS-compatible snapshot name.
@@ -142,7 +167,7 @@ func matchesNamingSchema(schema, shortName string) bool {
 		pat.WriteString(regexp.QuoteMeta(s[i : i+1]))
 		i++
 	}
-	pat.WriteString(`(-\d+)*$`)
+	pat.WriteString(`(_dup\d+(-\d+)?)?$`)
 
 	re, err := regexp.Compile(pat.String())
 	if err != nil {
@@ -351,7 +376,10 @@ func (m *Manager) saveSnapshotTasksConfigLocked() {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, data, 0600)
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0600); err == nil {
+		_ = os.Rename(tmpPath, path)
+	}
 }
 
 func cloneSnapshotTask(t *SnapshotTask) *SnapshotTask {
@@ -364,8 +392,8 @@ func cloneSnapshotTask(t *SnapshotTask) *SnapshotTask {
 
 // ListSnapshotTasks returns all configured Periodic Snapshot Tasks sorted by dataset.
 func (m *Manager) ListSnapshotTasks() []*SnapshotTask {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.taskMu.RLock()
+	defer m.taskMu.RUnlock()
 
 	list := make([]*SnapshotTask, 0, len(m.snapTasks))
 	for _, t := range m.snapTasks {
@@ -415,8 +443,8 @@ func (m *Manager) SaveSnapshotTask(task SnapshotTask) (*SnapshotTask, error) {
 		return nil, err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
 
 	if m.snapTasks == nil {
 		m.snapTasks = make(map[string]*SnapshotTask)
@@ -426,24 +454,13 @@ func (m *Manager) SaveSnapshotTask(task SnapshotTask) (*SnapshotTask, error) {
 	}
 
 	if existing, ok := m.snapTasks[task.ID]; ok {
-		if task.State == "" {
-			task.State = existing.State
-		}
-		if task.LastRun.IsZero() {
-			task.LastRun = existing.LastRun
-		}
-		if task.LastMessage == "" {
-			task.LastMessage = existing.LastMessage
-		}
-		if task.SnapshotsCreated == 0 {
-			task.SnapshotsCreated = existing.SnapshotsCreated
-		}
-		if task.LastRunText == "" {
-			task.LastRunText = existing.LastRunText
-		}
-		if task.NextRunText == "" {
-			task.NextRunText = existing.NextRunText
-		}
+		// Always preserve live runtime fields when updating an existing task's configuration.
+		task.State = existing.State
+		task.LastRun = existing.LastRun
+		task.LastMessage = existing.LastMessage
+		task.SnapshotsCreated = existing.SnapshotsCreated
+		task.LastRunText = existing.LastRunText
+		task.NextRunText = existing.NextRunText
 	} else if task.State == "" {
 		task.State = "IDLE"
 	}
@@ -457,8 +474,8 @@ func (m *Manager) SaveSnapshotTask(task SnapshotTask) (*SnapshotTask, error) {
 // ToggleSnapshotTask flips or explicitly sets the Enabled status of a task.
 func (m *Manager) ToggleSnapshotTask(id string, enabled *bool) (*SnapshotTask, error) {
 	id = strings.TrimSpace(id)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
 
 	t, ok := m.snapTasks[id]
 	if !ok {
@@ -476,8 +493,8 @@ func (m *Manager) ToggleSnapshotTask(id string, enabled *bool) (*SnapshotTask, e
 // DeleteSnapshotTask removes a Periodic Snapshot Task by ID.
 func (m *Manager) DeleteSnapshotTask(id string) error {
 	id = strings.TrimSpace(id)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
 
 	if _, ok := m.snapTasks[id]; !ok {
 		return fmt.Errorf("snapshot task '%s' not found", id)
@@ -487,15 +504,17 @@ func (m *Manager) DeleteSnapshotTask(id string) error {
 	return nil
 }
 
-func (m *Manager) snapshotNameExists(dataset, snapName string) bool {
-	snaps, err := m.ListSnapshots()
-	if err != nil {
-		return false
-	}
-	full := dataset + "@" + snapName
+func snapshotNameCollides(snaps []*Snapshot, dataset, snapName string, recursive bool) bool {
+	targetSuffix := "@" + snapName
+	prefix := dataset + "/"
 	for _, s := range snaps {
-		if s.Name == full {
-			return true
+		if s == nil {
+			continue
+		}
+		if s.Dataset == dataset || (recursive && strings.HasPrefix(s.Dataset, prefix)) {
+			if strings.HasSuffix(s.Name, targetSuffix) {
+				return true
+			}
 		}
 	}
 	return false
@@ -514,8 +533,8 @@ func (m *Manager) RunSnapshotTask(id string) (*SnapshotTask, string, error) {
 func (m *Manager) prepareSnapshotTaskRun(id string, now time.Time) (*SnapshotTask, error) {
 	id = strings.TrimSpace(id)
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.taskMu.Lock()
+	defer m.taskMu.Unlock()
 	t, ok := m.snapTasks[id]
 	if !ok {
 		return nil, fmt.Errorf("snapshot task '%s' not found", id)
@@ -533,10 +552,12 @@ func (m *Manager) prepareSnapshotTaskRun(id string, now time.Time) (*SnapshotTas
 func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now time.Time) (*SnapshotTask, string, error) {
 	id = strings.TrimSpace(id)
 	snapName := expandNamingSchema(taskCopy.NamingSchema, now)
-	if m.snapshotNameExists(taskCopy.Dataset, snapName) {
-		snapName = fmt.Sprintf("%s-%02d", snapName, now.Second())
-		if m.snapshotNameExists(taskCopy.Dataset, snapName) {
-			snapName = fmt.Sprintf("%s-%d", snapName, now.UnixNano()%1000)
+	if existingSnaps, err := m.ListSnapshots(); err == nil {
+		if snapshotNameCollides(existingSnaps, taskCopy.Dataset, snapName, taskCopy.Recursive) {
+			snapName = fmt.Sprintf("%s_dup%02d", snapName, now.Second())
+			if snapshotNameCollides(existingSnaps, taskCopy.Dataset, snapName, taskCopy.Recursive) {
+				snapName = fmt.Sprintf("%s-%d", snapName, now.UnixNano()%1000)
+			}
 		}
 	}
 
@@ -546,10 +567,10 @@ func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now t
 		pruned = m.pruneExpiredSnapshots(taskCopy, now)
 	}
 
-	m.mu.Lock()
+	m.taskMu.Lock()
 	t, ok := m.snapTasks[id]
 	if !ok {
-		m.mu.Unlock()
+		m.taskMu.Unlock()
 		return nil, "", fmt.Errorf("snapshot task '%s' was removed during execution", id)
 	}
 	t.LastRun = now
@@ -561,7 +582,7 @@ func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now t
 		msg := t.LastMessage
 		ds := t.Dataset
 		resCopy := cloneSnapshotTask(t)
-		m.mu.Unlock()
+		m.taskMu.Unlock()
 		if cb != nil {
 			cb(id, ds, "FAILED", msg)
 		}
@@ -580,7 +601,7 @@ func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now t
 	msg := t.LastMessage
 	ds := t.Dataset
 	resCopy := cloneSnapshotTask(t)
-	m.mu.Unlock()
+	m.taskMu.Unlock()
 	if cb != nil {
 		cb(id, ds, "COMPLETED", msg)
 	}
@@ -591,15 +612,18 @@ func (m *Manager) pruneExpiredSnapshots(task *SnapshotTask, now time.Time) int {
 	if task == nil || task.LifetimeValue <= 0 {
 		return 0
 	}
+	cutoff := task.retentionCutoff(now)
+	if !cutoff.Before(now) {
+		return 0
+	}
 	snaps, err := m.ListSnapshots()
 	if err != nil {
 		return 0
 	}
-	maxAge := task.retentionDuration()
 	pruned := 0
 
 	for _, snap := range snaps {
-		if snap.Created.IsZero() || now.Sub(snap.Created) <= maxAge {
+		if snap.Created.IsZero() || !snap.Created.Before(cutoff) {
 			continue
 		}
 		if snap.Dataset != task.Dataset && !(task.Recursive && strings.HasPrefix(snap.Dataset, task.Dataset+"/")) {

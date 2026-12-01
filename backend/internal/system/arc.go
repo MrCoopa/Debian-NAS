@@ -242,6 +242,9 @@ func validateArcLimits(maxBytes, minBytes, totalRAM uint64) error {
 	if maxBytes > 0 && minBytes > maxBytes {
 		return fmt.Errorf("ZFS ARC minimum (%s) cannot exceed maximum (%s)", formatBytes(minBytes), formatBytes(maxBytes))
 	}
+	if maxBytes == 0 && minBytes > 0 && totalRAM > 0 && minBytes > totalRAM/2 {
+		return fmt.Errorf("ZFS ARC minimum (%s) cannot exceed default Auto maximum (50%% RAM = %s) when ARC max is Auto", formatBytes(minBytes), formatBytes(totalRAM/2))
+	}
 	return nil
 }
 
@@ -475,7 +478,7 @@ func applyKernelArcParams(paramsDir string, maxBytes, minBytes uint64) error {
 	}
 
 	curMin, hasCurMin := readKernelUintParam(minPath)
-	curMax, hasCurMax := readKernelUintParam(maxPath)
+	_, _ = readKernelUintParam(maxPath)
 
 	writeParam := func(path string, val uint64) error {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -485,17 +488,16 @@ func applyKernelArcParams(paramsDir string, maxBytes, minBytes uint64) error {
 	}
 
 	// OpenZFS requires zfs_arc_min <= zfs_arc_max at all times when nonzero.
-	writeMinFirst := (maxBytes > 0 && hasCurMin && minBytes < curMin) || (maxBytes == 0 && minBytes == 0)
-	if writeMinFirst || (hasCurMax && curMax > 0 && minBytes > curMax && maxBytes > minBytes) {
-		if writeMinFirst {
-			if err := writeParam(minPath, minBytes); err != nil {
-				return fmt.Errorf("failed setting %s: %w", minPath, err)
-			}
-			if err := writeParam(maxPath, maxBytes); err != nil {
-				return fmt.Errorf("failed setting %s: %w", maxPath, err)
-			}
-			return nil
+	// Lower min first before lowering max (or resetting both to 0); raise max first before raising min.
+	writeMinFirst := (hasCurMin && minBytes < curMin) || (maxBytes == 0 && minBytes == 0)
+	if writeMinFirst {
+		if err := writeParam(minPath, minBytes); err != nil {
+			return fmt.Errorf("failed setting %s: %w", minPath, err)
 		}
+		if err := writeParam(maxPath, maxBytes); err != nil {
+			return fmt.Errorf("failed setting %s: %w", maxPath, err)
+		}
+		return nil
 	}
 
 	if err := writeParam(maxPath, maxBytes); err != nil {
@@ -507,6 +509,13 @@ func applyKernelArcParams(paramsDir string, maxBytes, minBytes uint64) error {
 	return nil
 }
 
+func stripInlineComment(line string) string {
+	if idx := strings.IndexByte(line, '#'); idx >= 0 {
+		return strings.TrimSpace(line[:idx])
+	}
+	return strings.TrimSpace(line)
+}
+
 func readModprobeZfsArc(path string) (uint64, uint64, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -515,8 +524,8 @@ func readModprobeZfsArc(path string) (uint64, uint64, bool) {
 	var maxVal, minVal uint64
 	found := false
 	for _, line := range strings.Split(string(b), "\n") {
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") {
+		trim := stripInlineComment(line)
+		if trim == "" {
 			continue
 		}
 		fields := strings.Fields(trim)
@@ -546,13 +555,22 @@ func upsertModprobeZfsArc(path string, maxBytes, minBytes uint64) error {
 
 	var keptLines []string
 	var extraZfsOpts []string
-	if existing, err := os.ReadFile(path); err == nil {
+	existing, readErr := os.ReadFile(path)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return fmt.Errorf("failed reading %s: %w", path, readErr)
+	}
+	if readErr == nil {
 		for _, line := range strings.Split(strings.ReplaceAll(string(existing), "\r\n", "\n"), "\n") {
-			trim := strings.TrimSpace(line)
-			if trim == "" {
+			rawTrim := strings.TrimSpace(line)
+			if rawTrim == "" {
 				continue
 			}
-			fields := strings.Fields(trim)
+			if strings.HasPrefix(rawTrim, "#") {
+				keptLines = append(keptLines, line)
+				continue
+			}
+			codePart := stripInlineComment(rawTrim)
+			fields := strings.Fields(codePart)
 			if len(fields) >= 2 && fields[0] == "options" && fields[1] == "zfs" {
 				for _, tok := range fields[2:] {
 					if strings.HasPrefix(tok, "zfs_arc_max=") || strings.HasPrefix(tok, "zfs_arc_min=") {
@@ -583,6 +601,10 @@ func upsertModprobeZfsArc(path string, maxBytes, minBytes uint64) error {
 	if len(keptLines) > 0 {
 		content = strings.Join(keptLines, "\n") + "\n"
 	}
-	return os.WriteFile(path, []byte(content), 0644)
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(content), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 

@@ -315,10 +315,7 @@
             remoteCred = parts[0];
             subPath = subPath || parts.slice(1).join(':');
           }
-          let normalizedSrc = src || '';
-          if (normalizedSrc && !normalizedSrc.startsWith('/mnt/') && normalizedSrc.startsWith('/')) {
-            normalizedSrc = '/mnt' + normalizedSrc;
-          }
+          let normalizedSrc = (src || '').trim();
           let resolvedRemote = this.computeDefaultRemotePath(normalizedSrc, subPath);
           this.cloudSyncForm = {
             id: id,

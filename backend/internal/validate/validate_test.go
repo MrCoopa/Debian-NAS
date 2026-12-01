@@ -14,7 +14,7 @@ func TestPoolName(t *testing.T) {
 
 	invalid := []string{
 		"", "-tank", "1tank", "tank/pool", "tank pool", "mirror", "raidz1", "log", "cache",
-		"tank;rm -rf /", "tank\nnewline",
+		"tank;rm -rf /", "tank\nnewline", "tank\n", "\rtank",
 	}
 	for _, name := range invalid {
 		if err := PoolName(name); err == nil {
@@ -103,8 +103,9 @@ func TestSharePath(t *testing.T) {
 	}
 
 	invalid := []string{
-		"", "relative/path", "/", "/etc", "/etc/samba", "/root", "/var",
-		"/tmp/danger", "/mnt/DATA/../../etc", "/mnt/DATA/share\nline",
+		"", "relative/path", "/", "/etc", "/etc/samba", "/root", "/var", "/mnt",
+		"/tmp/danger", "/mnt/DATA/../../etc", "/mnt/DATA/share\nline", "/mnt/DATA/share\n",
+		"/mnt/DATA/with space", "/mnt/DATA/bad#comment", "/mnt/DATA/bad(rw)",
 	}
 	for _, path := range invalid {
 		if err := SharePath(path); err == nil {
@@ -122,7 +123,8 @@ func TestNfsOptions(t *testing.T) {
 	}
 
 	invalid := []string{
-		"rw\n/evil *(rw)", "rw;rm -rf /", "rw(no_root_squash)", "unknown_opt_xyz",
+		"rw\n/evil *(rw)", "rw\n", "rw;rm -rf /", "rw(no_root_squash)", "unknown_opt_xyz",
+		"anonuid=root", "anongid=abc", "fsid=bad;val",
 	}
 	for _, opt := range invalid {
 		if err := NfsOptions(opt); err == nil {
@@ -151,6 +153,9 @@ func TestDevicePath(t *testing.T) {
 		"/dev/sda;rm -rf /",
 		"/dev/disk/by-id/../../etc/shadow",
 		"/dev/sda\n/dev/sdb",
+		"..",
+		"sda..sdb",
+		"sda\n",
 	}
 	for _, p := range invalid {
 		if err := DevicePath(p); err == nil {
@@ -197,6 +202,11 @@ func TestSnapshotNameAndZfsProperties(t *testing.T) {
 		{"acltype", "ntfs"},
 		{"quota", "huge"},
 		{"mountpoint", "/etc"},
+		{"compression", "zstd-99"},
+		{"compression", "zstd-fast-0"},
+		{"snapdir", "always"},
+		{"sync", "fast"},
+		{"redundant_metadata", "half"},
 	} {
 		if err := DatasetProperty(badProp.k, badProp.v); err == nil {
 			t.Errorf("expected DatasetProperty(%q, %q) error", badProp.k, badProp.v)
@@ -209,8 +219,14 @@ func TestSnapshotNameAndZfsProperties(t *testing.T) {
 	if err := PoolProperty("autoexpand", "off"); err != nil {
 		t.Errorf("PoolProperty(autoexpand, off) failed: %v", err)
 	}
+	if err := PoolProperty("failmode", "continue"); err != nil {
+		t.Errorf("PoolProperty(failmode, continue) failed: %v", err)
+	}
 	if err := PoolProperty("autotrim", "maybe"); err == nil {
 		t.Error("expected PoolProperty(autotrim, maybe) error")
+	}
+	if err := PoolProperty("failmode", "explode"); err == nil {
+		t.Error("expected PoolProperty(failmode, explode) error")
 	}
 }
 

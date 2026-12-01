@@ -66,5 +66,21 @@ func TestCronUtil_NormalizeValidateMatchAndNextRun(t *testing.T) {
 			t.Fatalf("expected NextRun(%q) to return zero time immediately, got %v", bad, nr)
 		}
 	}
+
+	// Annual schedule (beyond 32 days) must resolve accurately
+	nextYearly := NextRun("0 4 1 1 *", nov2)
+	if nextYearly.IsZero() || nextYearly.Year() != 2027 || nextYearly.Month() != time.January || nextYearly.Day() != 1 || nextYearly.Hour() != 4 {
+		t.Fatalf("expected 2027-01-01 04:00 for annual schedule, got %v", nextYearly)
+	}
+
+	// 1-based */step on dom and mon: */3 on months = Jan(1), Apr(4), Jul(7), Oct(10)
+	jan1 := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if !Matches("0 0 */2 */3 *", jan1) {
+		t.Fatal("expected 1-based */2 dom and */3 mon to match Jan 1")
+	}
+	feb1 := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	if Matches("0 0 */2 */3 *", feb1) {
+		t.Fatal("did not expect */3 mon to match Feb 1")
+	}
 }
 

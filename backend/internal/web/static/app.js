@@ -7,16 +7,23 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
 
   var TAB_CONTAINER_MAP = {
     dashboard: { id: "system-metrics-container", event: "nasRefresh" },
-    disks: { id: "disks-container", event: "diskUpdate" },
-    pools: { id: "pools-container", event: "poolUpdate" },
-    datasets: { id: "datasets-container", event: "datasetUpdate" },
-    shares: { id: "shares-container", event: "shareUpdate" },
-    users: { id: "users-container", event: "userUpdate" },
-    protection: { id: "snapshots-container", event: "snapshotUpdate" },
+    disks: { id: "disks-container", event: "nasRefresh" },
+    pools: { id: "pools-container", event: "nasRefresh" },
+    datasets: { id: "datasets-container", event: "nasRefresh" },
+    shares: { id: "shares-container", event: "nasRefresh" },
+    users: { id: "users-container", event: "nasRefresh" },
+    protection: { id: "snapshots-container", event: "nasRefresh" },
     services: { id: "services-container", event: "nasRefresh" },
     reporting: { id: "reporting-container", event: "nasRefresh" },
     system: { id: "network-container", event: "nasRefresh" }
   };
+
+  function dispatchLocalRefresh(el, eventName) {
+    if (!el) return;
+    delete lastActionSwap[el.id];
+    el.dataset.nasManualRefresh = String(Date.now());
+    el.dispatchEvent(new CustomEvent(eventName || "nasRefresh", { bubbles: false }));
+  }
 
   window.nasEnsureSelectValue = function (selectEl, currentVal, onChange) {
     if (!selectEl || !selectEl.options) return;
@@ -109,31 +116,23 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
     if (target && window.htmx) {
       var el = document.getElementById(target.id);
       if (el) {
-        delete lastActionSwap[target.id];
-        el.dataset.nasManualRefresh = String(Date.now());
-        window.htmx.trigger(el, target.event);
+        dispatchLocalRefresh(el, target.event);
       }
     }
     if (tabName === "protection" && window.htmx) {
       var tasks = document.getElementById("snapshot-tasks-container");
       var cloud = document.getElementById("cloudsync-container");
       if (tasks) {
-        delete lastActionSwap["snapshot-tasks-container"];
-        tasks.dataset.nasManualRefresh = String(Date.now());
-        window.htmx.trigger(tasks, "snapshotTaskUpdate");
+        dispatchLocalRefresh(tasks, "nasRefresh");
       }
       if (cloud) {
-        delete lastActionSwap["cloudsync-container"];
-        cloud.dataset.nasManualRefresh = String(Date.now());
-        window.htmx.trigger(cloud, "cloudSyncUpdate");
+        dispatchLocalRefresh(cloud, "nasRefresh");
       }
     }
     if (tabName === "system" && window.htmx) {
       var arcStrip = document.getElementById("arc-telemetry-strip");
       if (arcStrip) {
-        delete lastActionSwap["arc-telemetry-strip"];
-        arcStrip.dataset.nasManualRefresh = String(Date.now());
-        window.htmx.trigger(arcStrip, "arcUpdate");
+        dispatchLocalRefresh(arcStrip, "nasRefresh");
       }
     }
   };
@@ -156,7 +155,12 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
       detail.xhr._nasReqStartedAt = Date.now();
     }
     var trig = detail.requestConfig.triggeringEvent;
-    if (trig && trig.type && trig.type.indexOf("every") === 0) {
+    var hxTrig = (elt.getAttribute && elt.getAttribute("hx-trigger")) || "";
+    var hasManualRefresh = Boolean(elt.dataset && elt.dataset.nasManualRefresh);
+    // In HTMX, `every Ns` interval polls have `triggeringEvent === undefined`.
+    var isPeriodicPoll = (!trig && !hasManualRefresh && hxTrig.indexOf("every ") !== -1) ||
+                         (trig && trig.type && trig.type.indexOf("every") === 0);
+    if (isPeriodicPoll) {
       if (!window.nasCanBackgroundPoll(elt)) {
         event.preventDefault();
       }

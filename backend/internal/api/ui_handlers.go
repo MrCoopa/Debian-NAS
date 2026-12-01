@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -133,8 +135,12 @@ func (s *Server) buildViewData(req ...*http.Request) *ViewData {
 func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) *ViewData {
 	currentUser := "root"
 	if len(req) > 0 && req[0] != nil {
-		if c, err := req[0].Cookie("nas_user"); err == nil && strings.TrimSpace(c.Value) != "" {
-			currentUser = strings.TrimSpace(c.Value)
+		if sess, ok := s.validateSession(req[0]); ok && sess.username != "" {
+			currentUser = sess.username
+		} else if !s.isAuthEnforced() {
+			if c, err := req[0].Cookie("nas_user"); err == nil && strings.TrimSpace(c.Value) != "" {
+				currentUser = strings.TrimSpace(c.Value)
+			}
 		}
 	}
 
@@ -199,25 +205,34 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 
 		// Check query parameters for pool-specific pagination / search
 		if len(req) > 0 && req[0] != nil {
-			qPool := req[0].URL.Query().Get("pool")
-			qPage := req[0].URL.Query().Get("page")
-			qFilter := req[0].URL.Query().Get("q")
-			clearFilter := req[0].URL.Query().Get("clear_filter")
+			qParams := req[0].URL.Query()
+			qPool := strings.TrimSpace(qParams.Get("pool"))
+			qPage := qParams.Get("page")
+			hasFilter := qParams.Has("q")
+			qFilter := strings.TrimSpace(qParams.Get("q"))
+			if len(qFilter) > 128 {
+				qFilter = qFilter[:128]
+			}
+			clearFilter := qParams.Get("clear_filter")
 
-			s.snapPageMu.Lock()
-			if qPool != "" && qPage != "" {
-				if pNum, err := strconv.Atoi(qPage); err == nil && pNum >= 1 {
-					s.snapPages[qPool] = pNum
+			if qPool != "" {
+				if _, knownPool := poolMap[qPool]; knownPool {
+					s.snapPageMu.Lock()
+					if qPage != "" {
+						if pNum, err := strconv.Atoi(qPage); err == nil && pNum >= 1 {
+							s.snapPages[qPool] = pNum
+						}
+					}
+					if clearFilter == "true" || (hasFilter && qFilter == "") {
+						delete(s.snapFilters, qPool)
+						s.snapPages[qPool] = 1
+					} else if hasFilter && qFilter != "" {
+						s.snapFilters[qPool] = qFilter
+						s.snapPages[qPool] = 1
+					}
+					s.snapPageMu.Unlock()
 				}
 			}
-			if qPool != "" && clearFilter == "true" {
-				delete(s.snapFilters, qPool)
-				s.snapPages[qPool] = 1
-			} else if qPool != "" && qFilter != "" {
-				s.snapFilters[qPool] = strings.TrimSpace(qFilter)
-				s.snapPages[qPool] = 1
-			}
-			s.snapPageMu.Unlock()
 		}
 
 		s.snapPageMu.RLock()
@@ -871,7 +886,9 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 func (s *Server) renderUIPartial(w http.ResponseWriter, tmpl string, data *ViewData) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	_ = s.web.Render(w, tmpl, data)
+	if err := s.web.Render(w, tmpl, data); err != nil {
+		log.Printf("[UI] Partial render error (%s): %v", tmpl, err)
+	}
 }
 
 func (s *Server) setHXTrigger(w http.ResponseWriter, toastMsg, toastType string, extraTriggers ...string) {
@@ -899,18 +916,32 @@ func (s *Server) setHXTrigger(w http.ResponseWriter, toastMsg, toastType string,
 // ==============================================================================
 
 func (s *Server) handleUILogin(w http.ResponseWriter, r *http.Request) {
-	// If already authenticated and neither switching user nor showing a login error, redirect to /
+	// If already authenticated with a valid server-side session and neither switching user nor showing an error, redirect to /
 	if r.URL.Query().Get("switch") == "" && r.URL.Query().Get("error") == "" {
-		if c, err := r.Cookie("nas_user"); err == nil && strings.TrimSpace(c.Value) != "" {
+		if _, ok := s.validateSession(r); ok {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
 	}
 
-	data := s.buildViewData(r)
-	if r.URL.Query().Get("error") == "expired" {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "debian-nas"
+	}
+	data := &ViewData{
+		System: &system.SystemStatus{
+			Hostname: host,
+		},
+	}
+	switch r.URL.Query().Get("error") {
+	case "expired":
 		data.ErrorMessage = "Your session has expired (3-hour limit). Please sign in again."
-	} else if r.URL.Query().Get("error") != "" {
+	case "ratelimit":
+		data.ErrorMessage = "Too many failed login attempts. Please wait a few minutes before trying again."
+	case "forbidden":
+		data.ErrorMessage = "Administrator privileges are required to access the DebianNAS Web UI."
+	case "":
+	default:
 		data.ErrorMessage = "Invalid username or password. Please try again."
 	}
 
@@ -942,6 +973,13 @@ func (s *Server) clearAuthCookies(w http.ResponseWriter) {
 }
 
 func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
+	ip := clientIPFromRequest(r)
+	if !s.allowLoginAttempt(ip) {
+		s.clearAuthCookies(w)
+		http.Redirect(w, r, "/login?error=ratelimit", http.StatusSeeOther)
+		return
+	}
+
 	_ = r.ParseForm()
 	username := strings.ToLower(strings.TrimSpace(r.FormValue("username")))
 	password := r.FormValue("password")
@@ -961,66 +999,72 @@ func (s *Server) handleUILoginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !validUser {
+		s.recordFailedLogin(ip)
 		s.clearAuthCookies(w)
 		if s.notify != nil {
-			s.notify.Notify(notify.EventAuthLoginFailed, "", "Failed Web-UI Login Attempt", fmt.Sprintf("Failed login attempt for unknown user '%s' from %s", username, r.RemoteAddr), "error")
+			s.notify.Notify(notify.EventAuthLoginFailed, "auth-fail:"+ip, "Failed Web-UI Login Attempt", fmt.Sprintf("Failed login attempt for unknown user '%s' from %s", username, ip), "error")
 		}
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
 	}
 
-	tokenMatch := s.cfg != nil && s.cfg.AuthToken != "" && password == s.cfg.AuthToken
+	tokenMatch := s.cfg != nil && s.cfg.AuthToken != "" && constantTimeEqual(password, s.cfg.AuthToken)
 	if !passwordMatch && !tokenMatch {
+		s.recordFailedLogin(ip)
 		s.clearAuthCookies(w)
 		if s.notify != nil {
-			s.notify.Notify(notify.EventAuthLoginFailed, "", "Failed Web-UI Login Attempt", fmt.Sprintf("Failed login attempt (invalid password) for user '%s' from %s", username, r.RemoteAddr), "error")
+			s.notify.Notify(notify.EventAuthLoginFailed, "auth-fail:"+ip, "Failed Web-UI Login Attempt", fmt.Sprintf("Failed login attempt (invalid password) for user '%s' from %s", username, ip), "error")
 		}
 		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
 		return
 	}
 
-	// Valid login! Set cookie for 3 hours (10800s)
+	// Restrict Web-UI login strictly to administrator accounts (root, admin, or role=admin)
+	if !s.isAdminUser(username) {
+		s.recordFailedLogin(ip)
+		s.clearAuthCookies(w)
+		if s.notify != nil {
+			s.notify.Notify(notify.EventAuthLoginFailed, "auth-fail:"+ip, "Failed Web-UI Login Attempt", fmt.Sprintf("Non-admin user '%s' attempted Web-UI login from %s", username, ip), "error")
+		}
+		http.Redirect(w, r, "/login?error=forbidden", http.StatusSeeOther)
+		return
+	}
+
+	s.clearFailedLogins(ip)
+	sessionToken, err := s.createSession(username, "admin")
+	if err != nil {
+		s.clearAuthCookies(w)
+		http.Error(w, "Session creation failed", http.StatusInternalServerError)
+		return
+	}
+
+	// Valid login! Issue server-side session token and display username cookie (3 hours)
+	expires := time.Now().Add(sessionTTL)
+	http.SetCookie(w, &http.Cookie{
+		Name:     "nas_session",
+		Value:    sessionToken,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(sessionTTL.Seconds()),
+		Expires:  expires,
+	})
 	http.SetCookie(w, &http.Cookie{
 		Name:     "nas_user",
 		Value:    username,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   3 * 3600, // 3 hours
-		Expires:  time.Now().Add(3 * time.Hour),
+		MaxAge:   int(sessionTTL.Seconds()),
+		Expires:  expires,
 	})
-	if s.cfg != nil && s.cfg.AuthToken != "" {
-		http.SetCookie(w, &http.Cookie{
-			Name:     "nas_session",
-			Value:    s.cfg.AuthToken,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   3 * 3600,
-			Expires:  time.Now().Add(3 * time.Hour),
-		})
-	}
 
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleUILogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     "nas_user",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     "nas_session",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	s.revokeSession(r)
+	s.clearAuthCookies(w)
 	if r.URL.Query().Get("reason") == "timeout" {
 		http.Redirect(w, r, "/login?error=expired", http.StatusSeeOther)
 		return
@@ -1039,9 +1083,9 @@ func (s *Server) handleUIRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if authenticated
-	c, err := r.Cookie("nas_user")
-	if err != nil || strings.TrimSpace(c.Value) == "" {
+	// Verify server-side session (never trust unsigned nas_user cookie alone)
+	if _, ok := s.validateSession(r); !ok {
+		s.clearAuthCookies(w)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
@@ -1282,9 +1326,6 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 
 	if proto == "nfs" {
 		origPath := strings.TrimSpace(r.FormValue("orig_path"))
-		if origPath != "" && origPath != path {
-			_ = s.shares.DeleteNfs(origPath)
-		}
 
 		isReadOnly := (access == "readonly")
 		opts := "rw,sync,no_subtree_check,no_root_squash"
@@ -1301,6 +1342,9 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		if err := s.shares.SaveNfs(exp); err != nil {
 			s.setHXTrigger(w, "Error saving NFS export: "+err.Error(), "error")
 		} else {
+			if origPath != "" && origPath != path {
+				_ = s.shares.DeleteNfs(origPath)
+			}
 			s.setHXTrigger(w, fmt.Sprintf("NFS export '%s' successfully saved", path), "success", "shareUpdate")
 		}
 	} else {
@@ -1317,10 +1361,6 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 			}
-		}
-
-		if origName != "" && origName != name {
-			_ = s.shares.DeleteSmb(origName)
 		}
 
 		if _, hasCommentField := r.Form["comment"]; !hasCommentField && comment == "" && existingShare != nil {
@@ -1351,6 +1391,9 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		if err := s.shares.SaveSmb(smb); err != nil {
 			s.setHXTrigger(w, "Error saving SMB share: "+err.Error(), "error")
 		} else {
+			if origName != "" && !strings.EqualFold(origName, name) {
+				_ = s.shares.DeleteSmb(origName)
+			}
 			_ = s.shares.FixSharePermissions(name)
 			s.setHXTrigger(w, fmt.Sprintf("SMB share '%s' successfully configured", name), "success", "shareUpdate", "userUpdate")
 		}
@@ -1753,13 +1796,22 @@ func (s *Server) handleUIActionCreateDataset(w http.ResponseWriter, r *http.Requ
 	if err := s.zfs.CreateDataset(fullName, compression, recordsize); err != nil {
 		s.setHXTrigger(w, "Error creating dataset: "+err.Error(), "error")
 	} else {
+		var propErr error
 		if atime != "" && atime != "off" {
-			_ = s.zfs.SetDatasetProperty(fullName, "atime", atime)
+			if err := s.zfs.SetDatasetProperty(fullName, "atime", atime); err != nil {
+				propErr = err
+			}
 		}
 		if quota != "" && quota != "none" {
-			_ = s.zfs.SetDatasetProperty(fullName, "quota", quota)
+			if err := s.zfs.SetDatasetProperty(fullName, "quota", quota); err != nil && propErr == nil {
+				propErr = err
+			}
 		}
-		s.setHXTrigger(w, fmt.Sprintf("Dataset '%s' created", fullName), "success", "datasetUpdate")
+		if propErr != nil {
+			s.setHXTrigger(w, fmt.Sprintf("Dataset '%s' created, but property error: %s", fullName, propErr.Error()), "warning", "datasetUpdate")
+		} else {
+			s.setHXTrigger(w, fmt.Sprintf("Dataset '%s' created", fullName), "success", "datasetUpdate")
+		}
 	}
 	s.handleUIPartialDatasets(w, r)
 }
@@ -1819,13 +1871,13 @@ func (s *Server) handleUIActionCreateZvol(w http.ResponseWriter, r *http.Request
 	_ = r.ParseForm()
 	parent := strings.TrimSpace(r.FormValue("parent"))
 	name := strings.TrimSpace(r.FormValue("name"))
-	sizeVal, _ := strconv.ParseUint(r.FormValue("size_val"), 10, 64)
+	sizeVal, parseErr := strconv.ParseUint(strings.TrimSpace(r.FormValue("size_val")), 10, 64)
 	sizeUnit := r.FormValue("size_unit")
 	volblocksize := r.FormValue("volblocksize")
 	sparse := r.FormValue("sparse") == "true"
 
-	if parent == "" || name == "" || sizeVal == 0 {
-		s.setHXTrigger(w, "Parent, name, and size are required", "error")
+	if parent == "" || name == "" || parseErr != nil || sizeVal == 0 {
+		s.setHXTrigger(w, "Parent, name, and a valid positive size are required", "error")
 		s.handleUIPartialDatasets(w, r)
 		return
 	}
@@ -1835,6 +1887,11 @@ func (s *Server) handleUIActionCreateZvol(w http.ResponseWriter, r *http.Request
 		multiplier = 1024 * 1024 * 1024 * 1024
 	} else if sizeUnit == "M" {
 		multiplier = 1024 * 1024
+	}
+	if sizeVal > math.MaxUint64/multiplier {
+		s.setHXTrigger(w, "Zvol size exceeds maximum supported capacity", "error")
+		s.handleUIPartialDatasets(w, r)
+		return
 	}
 	totalBytes := sizeVal * multiplier
 
@@ -1956,23 +2013,28 @@ func (s *Server) handleUIActionDangerDestroy(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	var targetMountpoints []string
+	if deleteShares {
+		targetMountpoints = s.collectTargetMountpoints(name)
+	}
+
 	if targetType == "pool" {
-		if deleteShares {
-			s.removeSharesForTarget(name)
-		}
 		if err := s.zfs.DestroyPool(name); err != nil {
 			s.setHXTrigger(w, "Error destroying pool: "+err.Error(), "error")
 		} else {
+			if deleteShares {
+				s.removeSharesForTargetWithMountpoints(name, targetMountpoints)
+			}
 			s.setHXTrigger(w, fmt.Sprintf("ZFS pool '%s' permanently destroyed", name), "success", "poolUpdate", "datasetUpdate", "snapshotUpdate", "shareUpdate", "diskUpdate")
 		}
 	} else {
 		// Dataset destruction
-		if deleteShares {
-			s.removeSharesForTarget(name)
-		}
 		if err := s.zfs.DestroyDataset(name); err != nil {
 			s.setHXTrigger(w, "Error destroying dataset: "+err.Error(), "error")
 		} else {
+			if deleteShares {
+				s.removeSharesForTargetWithMountpoints(name, targetMountpoints)
+			}
 			s.setHXTrigger(w, fmt.Sprintf("Dataset '%s' destroyed", name), "success", "datasetUpdate", "poolUpdate", "snapshotUpdate", "shareUpdate")
 		}
 	}
@@ -1995,8 +2057,11 @@ func pathBelongsToTarget(sharePath, target string, mountpoints []string) bool {
 	return false
 }
 
-func (s *Server) removeSharesForTarget(target string) {
+func (s *Server) collectTargetMountpoints(target string) []string {
 	var mountpoints []string
+	if s.zfs == nil {
+		return mountpoints
+	}
 	if datasets, err := s.zfs.ListDatasets(); err == nil {
 		for _, ds := range datasets {
 			if ds.Name != target && !strings.HasPrefix(ds.Name, target+"/") {
@@ -2008,10 +2073,16 @@ func (s *Server) removeSharesForTarget(target string) {
 			}
 		}
 	}
+	return mountpoints
+}
 
+func (s *Server) removeSharesForTargetWithMountpoints(target string, mountpoints []string) {
+	if s.shares == nil {
+		return
+	}
 	if smbList, err := s.shares.ListSmb(); err == nil {
 		for _, smb := range smbList {
-			if smb.Name == target || pathBelongsToTarget(smb.Path, target, mountpoints) {
+			if pathBelongsToTarget(smb.Path, target, mountpoints) {
 				_ = s.shares.DeleteSmb(smb.Name)
 			}
 		}
@@ -2362,10 +2433,10 @@ func (s *Server) handleUIActionSaveCloudRemote(w http.ResponseWriter, r *http.Re
 		Host:               strings.TrimSpace(r.FormValue("host")),
 		User:               strings.TrimSpace(r.FormValue("user")),
 		Port:               port,
-		Pass:               strings.TrimSpace(r.FormValue("pass")),
+		Pass:               r.FormValue("pass"),
 		Remote:             strings.TrimSpace(r.FormValue("remote")),
-		Password:           strings.TrimSpace(r.FormValue("password")),
-		Salt:               strings.TrimSpace(r.FormValue("salt")),
+		Password:           r.FormValue("password"),
+		Salt:               r.FormValue("salt"),
 		FilenameEncryption: strings.TrimSpace(r.FormValue("filename_encryption")),
 		URL:                strings.TrimSpace(r.FormValue("url")),
 		Vendor:             strings.TrimSpace(r.FormValue("vendor")),
@@ -2500,8 +2571,8 @@ func (s *Server) handleUIActionSaveCloudSync(w http.ResponseWriter, r *http.Requ
 	enabled := r.FormValue("enabled") == "true" || r.FormValue("enabled") == "on" || r.FormValue("enabled") == "1"
 
 	encEnabled := r.FormValue("encryption_enabled") == "true" || r.FormValue("encryption_enabled") == "on" || r.FormValue("encryption_enabled") == "1"
-	encPassword := strings.TrimSpace(r.FormValue("encryption_password"))
-	encSalt := strings.TrimSpace(r.FormValue("encryption_salt"))
+	encPassword := r.FormValue("encryption_password")
+	encSalt := r.FormValue("encryption_salt")
 	fnEnc := strings.ToLower(strings.TrimSpace(r.FormValue("filename_encryption")))
 	if fnEnc != "off" && fnEnc != "obfuscate" {
 		fnEnc = "standard"
@@ -2700,14 +2771,17 @@ func (s *Server) handleUIActionTestNotificationChannel(w http.ResponseWriter, r 
 		s.handleUIPartialNotificationSettings(w, r)
 		return
 	}
-	// If form values were included via hx-include, save them first so the user can test immediately
+	// Test against transient form values when included via hx-include without overwriting persisted config.
+	var testErr error
 	if _, hasHost := r.Form["smtp_host"]; hasHost {
-		_ = s.notify.SaveConfig(s.parseNotificationForm(r))
+		testErr = s.notify.SendTestChannelWithConfig(channel, s.parseNotificationForm(r))
 	} else if _, hasKey := r.Form["pushover_user_key"]; hasKey {
-		_ = s.notify.SaveConfig(s.parseNotificationForm(r))
+		testErr = s.notify.SendTestChannelWithConfig(channel, s.parseNotificationForm(r))
+	} else {
+		testErr = s.notify.SendTestChannel(channel)
 	}
-	if err := s.notify.SendTestChannel(channel); err != nil {
-		s.setHXTrigger(w, fmt.Sprintf("Test %s notification failed: %s", strings.ToUpper(channel), err.Error()), "error")
+	if testErr != nil {
+		s.setHXTrigger(w, fmt.Sprintf("Test %s notification failed: %s", strings.ToUpper(channel), testErr.Error()), "error")
 	} else {
 		s.setHXTrigger(w, fmt.Sprintf("Test %s notification sent successfully!", strings.ToUpper(channel)), "success")
 	}

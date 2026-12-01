@@ -99,15 +99,24 @@ touch /etc/samba/nas-shares.conf
 chmod 0644 /etc/samba/nas-shares.conf
 
 if [ -f /etc/samba/smb.conf ]; then
-  # Alte fehlerhafte Includes entfernen
-  sed -i '/include = \/etc\/samba\/conf\.d\/\*\.conf/d' /etc/samba/smb.conf || true
-  sed -i '/include = \/etc\/samba\/nas-shares\.conf/d' /etc/samba/smb.conf || true
+  # Alte/doppelte NAS-Includes und Kommentarzeilen entfernen
+  sed -i '/# Dynamic Debian NAS shares include/d' /etc/samba/smb.conf || true
+  sed -i -E '/^[[:space:]]*include[[:space:]]*=[[:space:]]*\/etc\/samba\/conf\.d\/\*\.conf/d' /etc/samba/smb.conf || true
+  sed -i -E '/^[[:space:]]*include[[:space:]]*=[[:space:]]*\/etc\/samba\/nas-shares\.conf/d' /etc/samba/smb.conf || true
 
-  # Direkt nach [global]-Startwerte setzen; include wird am Ende durch nasd sauber hinter [global] platziert
-  if grep -q "\[global\]" /etc/samba/smb.conf; then
-    if ! grep -q "nas-shares.conf" /etc/samba/smb.conf; then
-      printf '\n# Dynamic Debian NAS shares include\ninclude = /etc/samba/nas-shares.conf\n' >> /etc/samba/smb.conf
-    fi
+  # Direkt in die [global]-Sektion einfügen (nicht ans Dateiende, wo [printers]/[print$] es schlucken)
+  if grep -q "^\[global\]" /etc/samba/smb.conf; then
+    awk '
+      BEGIN { inserted = 0 }
+      {
+        print $0
+        if (!inserted && $0 ~ /^\[global\][[:space:]]*$/) {
+          print "   # Dynamic Debian NAS shares include"
+          print "   include = /etc/samba/nas-shares.conf"
+          inserted = 1
+        }
+      }
+    ' /etc/samba/smb.conf > /etc/samba/smb.conf.tmp && mv -f /etc/samba/smb.conf.tmp /etc/samba/smb.conf
   else
     cat << 'EOF' > /etc/samba/smb.conf
 [global]
@@ -120,9 +129,8 @@ if [ -f /etc/samba/smb.conf ]; then
    change notify = yes
    kernel change notify = yes
    ea support = yes
-
-# Dynamic Debian NAS shares include
-include = /etc/samba/nas-shares.conf
+   # Dynamic Debian NAS shares include
+   include = /etc/samba/nas-shares.conf
 EOF
   fi
 fi
@@ -141,11 +149,14 @@ mkdir -p /etc/nas
 chmod 0700 /etc/nas
 
 # 4. hd-idle Spindown nach 30 Minuten (1800 Sekunden) mit '-c ata' (SAT ATA Standby statt SCSI Stop Unit für LSI SAS HBAs) aktivieren
-cat << 'EOF' > /etc/default/hd-idle
+# Bestehende Benutzer-Konfiguration bei Re-Run nicht überschreiben
+if [ ! -f /etc/default/hd-idle ]; then
+  cat << 'EOF' > /etc/default/hd-idle
 # hd-idle default configuration
 START_HD_IDLE=true
 HD_IDLE_OPTS="-i 1800 -c ata -l /var/log/hd-idle.log"
 EOF
+fi
 systemctl enable --no-reload --now hd-idle 2>/dev/null || true
 systemctl restart hd-idle 2>/dev/null || true
 
@@ -183,8 +194,10 @@ else
 fi
 if command -v zpool >/dev/null 2>&1; then
   for p in $(zpool list -H -o name 2>/dev/null); do
-    zpool set failmode=wait "$p" 2>/dev/null || true
-    zpool clear "$p" 2>/dev/null || true
+    cur_failmode="$(zpool get -H -o value failmode "$p" 2>/dev/null || true)"
+    if [ "$cur_failmode" != "wait" ]; then
+      zpool set failmode=wait "$p" 2>/dev/null || true
+    fi
   done
 fi
 
@@ -215,25 +228,26 @@ INSTALL_DIR="/opt/debian-nas"
 
 mkdir -p "$INSTALL_DIR/bin"
 
-# Falls das Skript außerhalb von /opt/debian-nas aufgerufen wurde, Projekt nach /opt/debian-nas synchronisieren
+# Falls das Skript außerhalb von /opt/debian-nas aufgerufen wurde, komplettes Projekt inkl. .git nach /opt/debian-nas synchronisieren
 if [ "$PROJECT_ROOT" != "$INSTALL_DIR" ]; then
-  cp -r "$PROJECT_ROOT/"* "$INSTALL_DIR/"
+  cp -a "$PROJECT_ROOT/." "$INSTALL_DIR/"
 fi
 
 cd "$INSTALL_DIR/backend"
-# Statische Linux-Binary direkt nach /opt/debian-nas/bin/nasd bauen (und Symlink nach /usr/local/bin/nasd)
-CGO_ENABLED=0 go build -ldflags="-s -w" -o "$INSTALL_DIR/bin/nasd" ./cmd/nasd
-chmod +x "$INSTALL_DIR/bin/nasd"
+# Statische Linux-Binary atomar bauen (verhindert ETXTBSY bei laufendem nasd) und Symlink nach /usr/local/bin/nasd setzen
+CGO_ENABLED=0 go build -ldflags="-s -w" -o "$INSTALL_DIR/bin/nasd.new" ./cmd/nasd
+chmod +x "$INSTALL_DIR/bin/nasd.new"
+mv -f "$INSTALL_DIR/bin/nasd.new" "$INSTALL_DIR/bin/nasd"
 ln -sf "$INSTALL_DIR/bin/nasd" /usr/local/bin/nasd
 
-echo "[+] 5/6: Systemd Service einrichten & aktivieren..."
-systemctl stop nasd.service 2>/dev/null || true
+echo "[+] 5/6: ZFS Kernel-Modul laden..."
+modprobe zfs || true
+
+echo "[+] 6/6: Systemd Service einrichten & aktivieren..."
 cp "$INSTALL_DIR/debian/nasd.service" /etc/systemd/system/nasd.service
 systemctl daemon-reload
-systemctl enable --now nasd.service
-
-echo "[+] 6/6: ZFS Kernel-Modul prüfen..."
-modprobe zfs || true
+systemctl enable nasd.service
+systemctl restart nasd.service
 
 IP_ADDR=$(hostname -I | awk '{print $1}')
 echo ""

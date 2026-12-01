@@ -178,4 +178,100 @@ func TestTriggerPowerAction(t *testing.T) {
 	}
 }
 
+func TestSystem_SafeUint64DiffAndWholeDiskstatsDevice(t *testing.T) {
+	if got := safeUint64Diff(100, 40); got != 60 {
+		t.Fatalf("safeUint64Diff(100, 40) = %d, want 60", got)
+	}
+	// Counter reset / wrap must return 0 instead of uint64 underflow
+	if got := safeUint64Diff(10, 100); got != 0 {
+		t.Fatalf("safeUint64Diff(10, 100) = %d, want 0", got)
+	}
+
+	whole := []string{"sda", "sdb", "sdaa", "vda", "xvda", "nvme0n1", "nvme1n2"}
+	for _, dev := range whole {
+		if !isWholeDiskstatsDevice(dev) {
+			t.Errorf("expected %q to be treated as whole disk", dev)
+		}
+	}
+	parts := []string{"sda1", "sdaa1", "vda2", "xvda1", "nvme0n1p1", "loop0", "dm-0", "sr0"}
+	for _, dev := range parts {
+		if isWholeDiskstatsDevice(dev) {
+			t.Errorf("expected %q NOT to be treated as whole disk", dev)
+		}
+	}
+}
+
+func TestSystem_CloneSystemStatusDeepCopy(t *testing.T) {
+	orig := &SystemStatus{
+		Hostname: "nas",
+		CPU:      CPUInfo{LoadAvg: []float64{0.1, 0.2, 0.3}},
+		Network:  []NetworkInfo{{Name: "eth0", State: "UP"}},
+		NetworkIO: NetworkIOInfo{
+			RxHistory: []float64{1, 2, 3},
+			TxHistory: []float64{4, 5, 6},
+		},
+		DiskIO: DiskIOInfo{
+			History: []float64{10, 20},
+			Devices: map[string]*DeviceIOInfo{
+				"sda": {
+					Device:       "sda",
+					History:      []float64{1, 2},
+					ReadHistory:  []float64{3, 4},
+					WriteHistory: []float64{5, 6},
+				},
+			},
+		},
+		Services: []ServiceStatus{{Name: "SMB", Unit: "smbd.service", Active: true}},
+	}
+
+	cp := cloneSystemStatus(orig)
+	cp.CPU.LoadAvg[0] = 99
+	cp.Network[0].State = "DOWN"
+	cp.NetworkIO.RxHistory[0] = 999
+	cp.DiskIO.History[0] = 888
+	cp.DiskIO.Devices["sda"].ReadHistory[0] = 777
+	cp.DiskIO.Devices["sdb"] = &DeviceIOInfo{Device: "sdb"}
+	cp.Services[0].Active = false
+
+	if orig.CPU.LoadAvg[0] != 0.1 || orig.Network[0].State != "UP" || orig.NetworkIO.RxHistory[0] != 1 {
+		t.Fatalf("cloneSystemStatus leaked slice mutation into original")
+	}
+	if orig.DiskIO.History[0] != 10 || orig.DiskIO.Devices["sda"].ReadHistory[0] != 3 || len(orig.DiskIO.Devices) != 1 {
+		t.Fatalf("cloneSystemStatus leaked DiskIO map/slice mutation into original")
+	}
+	if !orig.Services[0].Active {
+		t.Fatalf("cloneSystemStatus leaked Services slice mutation into original")
+	}
+}
+
+func TestSystem_ArcValidationMinAboveAutoMaxAndInlineComments(t *testing.T) {
+	c := NewCollector(true) // mockTotalRamBytes = 16 GiB => default auto max = 8 GiB
+	if _, err := c.SetArcConfig(0, 9*1024*1024*1024); err == nil {
+		t.Fatalf("expected error when max=0 (Auto) and min > 50%% RAM")
+	}
+
+	modPath := filepath.Join(t.TempDir(), "zfs.conf")
+	content := "# Header comment\noptions zfs zfs_prefetch_disable=1 zfs_arc_max=2147483648 zfs_arc_min=536870912 # inline comment zfs_arc_max=999\n"
+	if err := os.WriteFile(modPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gotMax, gotMin, found := readModprobeZfsArc(modPath)
+	if !found || gotMax != 2147483648 || gotMin != 536870912 {
+		t.Fatalf("readModprobeZfsArc failed with inline comment: max=%d min=%d found=%v", gotMax, gotMin, found)
+	}
+
+	if err := upsertModprobeZfsArc(modPath, 4294967296, 1073741824); err != nil {
+		t.Fatalf("upsertModprobeZfsArc failed: %v", err)
+	}
+	gotMax, gotMin, found = readModprobeZfsArc(modPath)
+	if !found || gotMax != 4294967296 || gotMin != 1073741824 {
+		t.Fatalf("readModprobeZfsArc after upsert failed: max=%d min=%d found=%v", gotMax, gotMin, found)
+	}
+	raw, _ := os.ReadFile(modPath)
+	if !strings.Contains(string(raw), "# Header comment") || !strings.Contains(string(raw), "zfs_prefetch_disable=1") || strings.Contains(string(raw), "zfs_arc_max=999") {
+		t.Fatalf("upsertModprobeZfsArc did not preserve header/options or leaked commented token:\n%s", string(raw))
+	}
+}
+
+
 

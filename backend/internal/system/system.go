@@ -153,6 +153,10 @@ type Collector struct {
 	netRxHistory []float64
 	netTxHistory []float64
 
+	// Cached systemd service states to avoid shelling out on every poll
+	servicesCache     []ServiceStatus
+	lastServicesCheck time.Time
+
 	// OpenZFS ARC paths & mock overrides
 	arcStatsPath    string
 	arcParamsDir    string
@@ -214,8 +218,56 @@ func (c *Collector) GetStatus() *SystemStatus {
 	return c.getLinuxStatus(daemonMB)
 }
 
+func cloneFloatSlice(src []float64) []float64 {
+	if len(src) == 0 {
+		return nil
+	}
+	cp := make([]float64, len(src))
+	copy(cp, src)
+	return cp
+}
+
+func cloneSystemStatus(s *SystemStatus) *SystemStatus {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.CPU.LoadAvg = cloneFloatSlice(s.CPU.LoadAvg)
+	if len(s.Network) > 0 {
+		cp.Network = make([]NetworkInfo, len(s.Network))
+		copy(cp.Network, s.Network)
+	}
+	cp.NetworkIO.RxHistory = cloneFloatSlice(s.NetworkIO.RxHistory)
+	cp.NetworkIO.TxHistory = cloneFloatSlice(s.NetworkIO.TxHistory)
+	cp.DiskIO.History = cloneFloatSlice(s.DiskIO.History)
+	if len(s.DiskIO.Devices) > 0 {
+		cp.DiskIO.Devices = make(map[string]*DeviceIOInfo, len(s.DiskIO.Devices))
+		for k, v := range s.DiskIO.Devices {
+			if v == nil {
+				continue
+			}
+			dcp := *v
+			dcp.History = cloneFloatSlice(v.History)
+			dcp.ReadHistory = cloneFloatSlice(v.ReadHistory)
+			dcp.WriteHistory = cloneFloatSlice(v.WriteHistory)
+			cp.DiskIO.Devices[k] = &dcp
+		}
+	}
+	if len(s.Services) > 0 {
+		cp.Services = make([]ServiceStatus, len(s.Services))
+		copy(cp.Services, s.Services)
+	}
+	return &cp
+}
+
 func (c *Collector) getLinuxStatus(daemonMB float64) *SystemStatus {
 	now := time.Now()
+	if c.cachedStatus != nil && now.Sub(c.lastStatTime) < 1*time.Second {
+		cp := cloneSystemStatus(c.cachedStatus)
+		cp.DaemonRamMB = daemonMB
+		cp.Goroutines = runtime.NumGoroutine()
+		return cp
+	}
 	timeDelta := now.Sub(c.lastStatTime).Seconds()
 	if timeDelta < 0.1 {
 		timeDelta = 0.1
@@ -256,6 +308,12 @@ func (c *Collector) getLinuxStatus(daemonMB float64) *SystemStatus {
 		c.ioHistory = c.ioHistory[len(c.ioHistory)-30:]
 	}
 
+	// 7. Refresh systemd service states at most every 15 seconds
+	if len(c.servicesCache) == 0 || now.Sub(c.lastServicesCheck) >= 15*time.Second {
+		c.servicesCache = c.collectServices()
+		c.lastServicesCheck = now
+	}
+
 	c.lastStatTime = now
 
 	status := &SystemStatus{
@@ -283,16 +341,16 @@ func (c *Collector) getLinuxStatus(daemonMB float64) *SystemStatus {
 			WriteMBS:  writeMB,
 			ReadIOPS:  rIOPS,
 			WriteIOPS: wIOPS,
-			History:   c.ioHistory,
+			History:   cloneFloatSlice(c.ioHistory),
 			Devices:   devMap,
 		},
 		ZfsArc:      arcCfg,
-		Services:    c.collectServices(),
+		Services:    c.servicesCache,
 		LastUpdated: now,
 	}
 
 	c.cachedStatus = status
-	return status
+	return cloneSystemStatus(status)
 }
 
 func (c *Collector) getMockStatus(daemonMB float64) *SystemStatus {
@@ -485,19 +543,27 @@ func (c *Collector) collectServices() []ServiceStatus {
 		return buildServicesFromStates(states)
 	}
 
-	units := make([]string, len(coreServiceCatalog))
-	for i, item := range coreServiceCatalog {
-		units[i] = item.Unit
+	units := make([]string, 0, len(coreServiceCatalog)+2)
+	for _, item := range coreServiceCatalog {
+		units = append(units, item.Unit)
 	}
+	smartdIdx := len(units)
+	units = append(units, "smartd.service")
+	wsdd2Idx := len(units)
+	units = append(units, "wsdd2.service")
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	// systemctl is-active prints one status line per unit in argument order (even with non-zero exit when any is inactive).
+	// Single systemctl is-active call including fallback aliases smartd.service & wsdd2.service.
 	out, _ := exec.CommandContext(ctx, "systemctl", append([]string{"is-active"}, units...)...).Output()
 	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	if len(out) == 0 {
 		lines = nil
 	}
 	services := buildServicesFromStates(lines)
+	smartdActive := smartdIdx < len(lines) && strings.TrimSpace(lines[smartdIdx]) == "active"
+	wsdd2Active := wsdd2Idx < len(lines) && strings.TrimSpace(lines[wsdd2Idx]) == "active"
+
 	// Fallback: if /sys/module/zfs exists while zfs.target reports inactive/unknown, show ZFS kernel module loaded.
 	for i := range services {
 		if services[i].Unit == "zfs.target" && !services[i].Active {
@@ -508,28 +574,41 @@ func (c *Collector) collectServices() []ServiceStatus {
 				services[i].Active = true
 			}
 		}
-		// Fallback: smartmontools is often named smartd.service on Debian
-		if services[i].Unit == "smartmontools.service" && !services[i].Active {
-			outSmartd, _ := exec.CommandContext(ctx, "systemctl", "is-active", "smartd.service").Output()
-			if strings.TrimSpace(string(outSmartd)) == "active" {
-				services[i].State = "active"
-				services[i].StateLabel = "Active (non-intrusive)"
-				services[i].BadgeClass = "green"
-				services[i].Active = true
-			}
+		if services[i].Unit == "smartmontools.service" && !services[i].Active && smartdActive {
+			services[i].State = "active"
+			services[i].StateLabel = "Active (non-intrusive)"
+			services[i].BadgeClass = "green"
+			services[i].Active = true
 		}
-		// Fallback: wsdd may also run as wsdd2.service on some systems
-		if services[i].Unit == "wsdd.service" && !services[i].Active {
-			outWsdd2, _ := exec.CommandContext(ctx, "systemctl", "is-active", "wsdd2.service").Output()
-			if strings.TrimSpace(string(outWsdd2)) == "active" {
-				services[i].State = "active"
-				services[i].StateLabel = "Active (running)"
-				services[i].BadgeClass = "green"
-				services[i].Active = true
-			}
+		if services[i].Unit == "wsdd.service" && !services[i].Active && wsdd2Active {
+			services[i].State = "active"
+			services[i].StateLabel = "Active (running)"
+			services[i].BadgeClass = "green"
+			services[i].Active = true
 		}
 	}
 	return services
+}
+
+func safeUint64Diff(curr, prev uint64) uint64 {
+	if curr >= prev {
+		return curr - prev
+	}
+	return 0
+}
+
+func isWholeDiskstatsDevice(dev string) bool {
+	if strings.HasPrefix(dev, "nvme") {
+		return !strings.Contains(dev, "p")
+	}
+	if strings.HasPrefix(dev, "sd") || strings.HasPrefix(dev, "vd") || strings.HasPrefix(dev, "xvd") {
+		if len(dev) == 0 {
+			return false
+		}
+		last := dev[len(dev)-1]
+		return !(last >= '0' && last <= '9')
+	}
+	return false
 }
 
 func (c *Collector) readLinuxDiskIO(deltaSec float64) (float64, float64, int, int, map[string]*DeviceIOInfo) {
@@ -544,7 +623,8 @@ func (c *Collector) readLinuxDiskIO(deltaSec float64) (float64, float64, int, in
 		deltaSec = 1.0
 	}
 
-	var curr linuxDiskSnapshot
+	var aggReadSec, aggWriteSec, aggReads, aggWrites uint64
+	seen := make(map[string]bool)
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -552,27 +632,15 @@ func (c *Collector) readLinuxDiskIO(deltaSec float64) (float64, float64, int, in
 			continue
 		}
 		dev := fields[2]
-		// Filter relevant block devices (sdX, nvmeXn1, vdX)
-		if !strings.HasPrefix(dev, "sd") && !strings.HasPrefix(dev, "nvme") && !strings.HasPrefix(dev, "vd") {
+		if !isWholeDiskstatsDevice(dev) {
 			continue
 		}
-		// Skip individual partitions like sda1, nvme0n1p1
-		if strings.HasPrefix(dev, "nvme") && strings.Contains(dev, "p") {
-			continue
-		}
-		if (strings.HasPrefix(dev, "sd") || strings.HasPrefix(dev, "vd")) && len(dev) > 3 && (dev[3] >= '0' && dev[3] <= '9') {
-			continue
-		}
+		seen[dev] = true
 
 		reads, _ := strconv.ParseUint(fields[3], 10, 64)
 		readSectors, _ := strconv.ParseUint(fields[5], 10, 64)
 		writes, _ := strconv.ParseUint(fields[7], 10, 64)
 		writeSectors, _ := strconv.ParseUint(fields[9], 10, 64)
-
-		curr.readsCompleted += reads
-		curr.sectorsRead += readSectors
-		curr.writesCompleted += writes
-		curr.sectorsWritten += writeSectors
 
 		devCurr := linuxDiskSnapshot{
 			readsCompleted:  reads,
@@ -582,10 +650,15 @@ func (c *Collector) readLinuxDiskIO(deltaSec float64) (float64, float64, int, in
 		}
 
 		if prev, exists := c.lastLinuxDisks[dev]; exists {
-			dReadSec := devCurr.sectorsRead - prev.sectorsRead
-			dWriteSec := devCurr.sectorsWritten - prev.sectorsWritten
-			dReads := devCurr.readsCompleted - prev.readsCompleted
-			dWrites := devCurr.writesCompleted - prev.writesCompleted
+			dReadSec := safeUint64Diff(devCurr.sectorsRead, prev.sectorsRead)
+			dWriteSec := safeUint64Diff(devCurr.sectorsWritten, prev.sectorsWritten)
+			dReads := safeUint64Diff(devCurr.readsCompleted, prev.readsCompleted)
+			dWrites := safeUint64Diff(devCurr.writesCompleted, prev.writesCompleted)
+
+			aggReadSec += dReadSec
+			aggWriteSec += dWriteSec
+			aggReads += dReads
+			aggWrites += dWrites
 
 			devReadMB := (float64(dReadSec) * 512.0) / (1024.0 * 1024.0) / deltaSec
 			devWriteMB := (float64(dWriteSec) * 512.0) / (1024.0 * 1024.0) / deltaSec
@@ -643,9 +716,9 @@ func (c *Collector) readLinuxDiskIO(deltaSec float64) (float64, float64, int, in
 				WriteMBS:     devWriteMB,
 				ReadIOPS:     devRIOPS,
 				WriteIOPS:    devWIOPS,
-				History:      hist,
-				ReadHistory:  rHist,
-				WriteHistory: wHist,
+				History:      cloneFloatSlice(hist),
+				ReadHistory:  cloneFloatSlice(rHist),
+				WriteHistory: cloneFloatSlice(wHist),
 				MaxReadMBS:   maxR,
 				MeanReadMBS:  meanR,
 				MaxWriteMBS:  maxW,
@@ -655,22 +728,16 @@ func (c *Collector) readLinuxDiskIO(deltaSec float64) (float64, float64, int, in
 		c.lastLinuxDisks[dev] = devCurr
 	}
 
-	if c.lastLinuxDisk.sectorsRead == 0 && c.lastLinuxDisk.sectorsWritten == 0 {
-		c.lastLinuxDisk = curr
-		return 0, 0, 0, 0, devMap
+	for dev := range c.lastLinuxDisks {
+		if !seen[dev] {
+			delete(c.lastLinuxDisks, dev)
+		}
 	}
 
-	deltaReadSec := curr.sectorsRead - c.lastLinuxDisk.sectorsRead
-	deltaWriteSec := curr.sectorsWritten - c.lastLinuxDisk.sectorsWritten
-	deltaReads := curr.readsCompleted - c.lastLinuxDisk.readsCompleted
-	deltaWrites := curr.writesCompleted - c.lastLinuxDisk.writesCompleted
-
-	c.lastLinuxDisk = curr
-
-	readMB := (float64(deltaReadSec) * 512.0) / (1024.0 * 1024.0) / deltaSec
-	writeMB := (float64(deltaWriteSec) * 512.0) / (1024.0 * 1024.0) / deltaSec
-	rIOPS := int(float64(deltaReads) / deltaSec)
-	wIOPS := int(float64(deltaWrites) / deltaSec)
+	readMB := (float64(aggReadSec) * 512.0) / (1024.0 * 1024.0) / deltaSec
+	writeMB := (float64(aggWriteSec) * 512.0) / (1024.0 * 1024.0) / deltaSec
+	rIOPS := int(float64(aggReads) / deltaSec)
+	wIOPS := int(float64(aggWrites) / deltaSec)
 
 	return readMB, writeMB, rIOPS, wIOPS, devMap
 }
@@ -764,10 +831,12 @@ func (c *Collector) calcCPUUsage(prev, curr cpuStatSnapshot) float64 {
 	prevTotal := prevIdle + prevNonIdle
 	currTotal := currIdle + currNonIdle
 
+	if currTotal <= prevTotal {
+		return 0.0
+	}
 	totalDiff := currTotal - prevTotal
-	idleDiff := currIdle - prevIdle
-
-	if totalDiff == 0 {
+	idleDiff := safeUint64Diff(currIdle, prevIdle)
+	if idleDiff >= totalDiff {
 		return 0.0
 	}
 	usage := float64(totalDiff-idleDiff) / float64(totalDiff) * 100.0
@@ -978,8 +1047,8 @@ func (c *Collector) buildNetworkInfo(curr map[string]netStatSnapshot, deltaSec f
 		activity := false
 
 		if hasCurr && hasPrev && deltaSec > 0 {
-			rxRateBps = float64(currStats.rxBytes-prevStats.rxBytes) / deltaSec
-			txRateBps = float64(currStats.txBytes-prevStats.txBytes) / deltaSec
+			rxRateBps = float64(safeUint64Diff(currStats.rxBytes, prevStats.rxBytes)) / deltaSec
+			txRateBps = float64(safeUint64Diff(currStats.txBytes, prevStats.txBytes)) / deltaSec
 			totalRxBps += rxRateBps
 			totalTxBps += txRateBps
 			rxRateStr = formatByteRate(rxRateBps)
@@ -1125,8 +1194,8 @@ func (c *Collector) buildNetworkIO(totalRxBps, totalTxBps float64) NetworkIOInfo
 		TxRateHuman:  formatByteRate(totalTxBps),
 		RxBytesSec:   totalRxBps,
 		TxBytesSec:   totalTxBps,
-		RxHistory:    c.netRxHistory,
-		TxHistory:    c.netTxHistory,
+		RxHistory:    cloneFloatSlice(c.netRxHistory),
+		TxHistory:    cloneFloatSlice(c.netTxHistory),
 		RxPoints:     rxPointsStr,
 		TxPoints:     txPointsStr,
 		RxAreaPoints: rxAreaStr,
