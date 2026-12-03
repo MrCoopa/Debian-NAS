@@ -25,6 +25,151 @@
         reportingTab: 'disk',
         sidebarOpen: false,
         sidebarCollapsed: false,
+        dashEditMode: false,
+        dashSaving: false,
+        dashDragTile: '',
+        dashDropZone: '',
+        dashLayout: window.nasDefaultDashLayout ? window.nasDefaultDashLayout() : { mode: 'columns', columns: [[],[],[]], sections: [], hidden: [] },
+        dashBackup: null,
+        dashTilesMeta: window.NAS_DASH_TILES || {},
+        dashColors: window.NAS_DASH_COLORS || [],
+        initDashLayout(raw) {
+          if (window.nasParseDashLayout && raw) {
+            this.dashLayout = window.nasParseDashLayout(raw);
+          }
+        },
+        dashTileLabel(id) {
+          return (this.dashTilesMeta[id] && this.dashTilesMeta[id].label) ? this.dashTilesMeta[id].label : id;
+        },
+        dashTileDesc(id) {
+          return (this.dashTilesMeta[id] && this.dashTilesMeta[id].desc) ? this.dashTilesMeta[id].desc : '';
+        },
+        dashIsHidden(id) {
+          return Array.isArray(this.dashLayout.hidden) && this.dashLayout.hidden.includes(id);
+        },
+        dashToggleHidden(id) {
+          if (!Array.isArray(this.dashLayout.hidden)) this.dashLayout.hidden = [];
+          const idx = this.dashLayout.hidden.indexOf(id);
+          if (idx === -1) {
+            this.dashLayout.hidden.push(id);
+          } else {
+            this.dashLayout.hidden.splice(idx, 1);
+          }
+        },
+        dashStartEdit() {
+          this.dashBackup = window.nasCloneObj(this.dashLayout);
+          this.dashEditMode = true;
+          window.dashEditMode = true;
+        },
+        dashCancelEdit() {
+          if (this.dashBackup) {
+            this.dashLayout = window.nasCloneObj(this.dashBackup);
+          }
+          this.dashEditMode = false;
+          window.dashEditMode = false;
+          this.dashDragTile = '';
+          this.dashDropZone = '';
+        },
+        dashResetDefault() {
+          this.dashLayout = window.nasDefaultDashLayout();
+          this.showToast('Standard-Layout geladen – klicke Speichern zum Übernehmen.', 'info');
+        },
+        async dashSwitchModeQuick(mode) {
+          if (this.dashSaving || this.dashLayout.mode === mode) return;
+          this.dashSaving = true;
+          try {
+            const saved = await window.nasSaveDashLayoutAPI({ mode_only: mode });
+            this.dashLayout = window.nasParseDashLayout(saved);
+            if (window.nasRefreshTab) window.nasRefreshTab('dashboard');
+          } catch (e) {
+            this.showToast('Ansicht konnte nicht gespeichert werden.', 'error');
+          } finally {
+            this.dashSaving = false;
+          }
+        },
+        async dashSaveLayout() {
+          if (this.dashSaving) return;
+          this.dashSaving = true;
+          try {
+            const saved = await window.nasSaveDashLayoutAPI(this.dashLayout);
+            this.dashLayout = window.nasParseDashLayout(saved);
+            this.dashEditMode = false;
+            window.dashEditMode = false;
+            this.dashDragTile = '';
+            this.dashDropZone = '';
+            if (window.nasRefreshTab) window.nasRefreshTab('dashboard');
+            this.showToast('Dashboard-Layout auf dem NAS gespeichert.', 'success');
+          } catch (e) {
+            this.showToast('Fehler beim Speichern des Dashboard-Layouts.', 'error');
+          } finally {
+            this.dashSaving = false;
+          }
+        },
+        dashDragStart(ev, tileId) {
+          this.dashDragTile = tileId;
+          if (ev && ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = 'move';
+            ev.dataTransfer.setData('text/plain', tileId);
+          }
+        },
+        dashDragEnd() {
+          this.dashDragTile = '';
+          this.dashDropZone = '';
+        },
+        dashDropOnColumn(colIdx, beforeTileId) {
+          const tileId = this.dashDragTile;
+          this.dashDropZone = '';
+          if (!tileId || tileId === beforeTileId) return;
+          window.nasDashRelocateTile(this.dashLayout.columns, colIdx, tileId, beforeTileId || '');
+          this.dashDragTile = '';
+        },
+        dashMoveInCol(colIdx, tileId, delta) {
+          window.nasDashMoveTileInList(this.dashLayout.columns[colIdx], tileId, delta);
+        },
+        dashShiftCol(fromCol, toCol, tileId) {
+          if (toCol < 0 || toCol > 2) return;
+          window.nasDashRelocateTile(this.dashLayout.columns, toCol, tileId, '');
+        },
+        dashDropOnSection(secIdx, beforeTileId) {
+          const tileId = this.dashDragTile;
+          this.dashDropZone = '';
+          if (!tileId || tileId === beforeTileId) return;
+          const lists = this.dashLayout.sections.map(s => s.tiles);
+          window.nasDashRelocateTile(lists, secIdx, tileId, beforeTileId || '');
+          this.dashDragTile = '';
+        },
+        dashMoveInSec(secIdx, tileId, delta) {
+          window.nasDashMoveTileInList(this.dashLayout.sections[secIdx].tiles, tileId, delta);
+        },
+        dashMoveTileToSection(toSecIdx, tileId) {
+          const idx = Number(toSecIdx);
+          if (isNaN(idx) || idx < 0 || idx >= this.dashLayout.sections.length) return;
+          const lists = this.dashLayout.sections.map(s => s.tiles);
+          window.nasDashRelocateTile(lists, idx, tileId, '');
+        },
+        dashAddSection() {
+          if (this.dashLayout.sections.length >= 12) return;
+          this.dashLayout.sections.push({
+            id: 'sec-' + Date.now(),
+            title: 'Neue Themengruppe',
+            color: 'blue',
+            columns: 3,
+            tiles: []
+          });
+        },
+        dashMoveSection(secIdx, delta) {
+          const next = secIdx + delta;
+          if (next < 0 || next >= this.dashLayout.sections.length) return;
+          const item = this.dashLayout.sections.splice(secIdx, 1)[0];
+          this.dashLayout.sections.splice(next, 0, item);
+        },
+        dashRemoveSection(secIdx) {
+          if (this.dashLayout.sections.length <= 1) return;
+          const removed = this.dashLayout.sections.splice(secIdx, 1)[0];
+          if (removed && Array.isArray(removed.tiles) && removed.tiles.length > 0) {
+            this.dashLayout.sections[0].tiles.push(...removed.tiles);
+          }
+        },
         backdropTarget: null,
         handleBackdropMouseDown(e) {
           this.backdropTarget = (e.target === e.currentTarget) ? e.currentTarget : null;
@@ -750,7 +895,204 @@
 
       <main class="omv-main-content">
         <!-- 1. DASHBOARD -->
-        <section class="tab-pane" :class="{ 'active': currentTab === 'dashboard' }" x-show="currentTab === 'dashboard'">
+        <section class="tab-pane" :class="{ 'active': currentTab === 'dashboard' }" x-show="currentTab === 'dashboard'"
+                 data-initial-layout="{{if .DashboardLayout}}{{.DashboardLayout.JSON}}{{end}}"
+                 x-init="initDashLayout($el.dataset.initialLayout)">
+
+          <!-- Dashboard View Switcher & Customizer Toolbar -->
+          <div class="dash-toolbar">
+            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+              <div class="dash-mode-switch" role="group" aria-label="Dashboard-Ansicht">
+                <button type="button" class="dash-mode-btn" :class="{ 'active': dashLayout.mode === 'columns' }"
+                        @click="dashEditMode ? (dashLayout.mode = 'columns') : dashSwitchModeQuick('columns')">
+                  <span>&#9776;</span>
+                  <span>3-Spalten</span>
+                </button>
+                <button type="button" class="dash-mode-btn" :class="{ 'active': dashLayout.mode === 'sections' }"
+                        @click="dashEditMode ? (dashLayout.mode = 'sections') : dashSwitchModeQuick('sections')">
+                  <span>&#10070;</span>
+                  <span>Thematisch</span>
+                </button>
+              </div>
+              <template x-if="dashEditMode">
+                <span class="text-dim" style="font-size: 0.76rem;">
+                  Ziehe Kacheln per Drag &amp; Drop an die gewünschte Position (Live-Polling ist währenddessen pausiert).
+                </span>
+              </template>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+              <template x-if="!dashEditMode">
+                <button type="button" class="btn btn-secondary btn-sm" @click="dashStartEdit()">
+                  &#9998; Dashboard anpassen
+                </button>
+              </template>
+              <template x-if="dashEditMode">
+                <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" @click="dashResetDefault()" :disabled="dashSaving">
+                    &#8634; Standard
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" @click="dashCancelEdit()" :disabled="dashSaving">
+                    Abbrechen
+                  </button>
+                  <button type="button" class="btn btn-primary btn-sm" @click="dashSaveLayout()" :disabled="dashSaving">
+                    &#128190; Layout speichern
+                  </button>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Interactive Drag & Drop Layout Editor -->
+          <div class="dash-editor-panel" x-show="dashEditMode" x-cloak>
+            <!-- MODE A: 3-Columns Drag & Drop Editor -->
+            <div x-show="dashLayout.mode === 'columns'">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
+                <strong style="font-size: 0.85rem; color: #f8fafc;">3-Spalten-Layout anordnen</strong>
+                <span class="text-dim" style="font-size: 0.74rem;">Kacheln zwischen Spalte 1–3 ziehen oder per Pfeil verschieben &bull; &#128065; blendet Kacheln ein/aus</span>
+              </div>
+              <div class="dash-editor-cols">
+                <template x-for="(colTiles, colIdx) in dashLayout.columns" :key="'col-' + colIdx">
+                  <div class="dash-dropzone"
+                       :class="{ 'drag-over': dashDropZone === ('col-' + colIdx) }"
+                       @dragover.prevent="dashDropZone = 'col-' + colIdx"
+                       @dragleave="if (dashDropZone === ('col-' + colIdx)) dashDropZone = ''"
+                       @drop.prevent="dashDropOnColumn(colIdx, '')">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem; padding-bottom: 0.4rem; border-bottom: 1px solid #262830;">
+                      <span style="font-size: 0.76rem; font-weight: 700; color: #93c5fd;" x-text="'Spalte ' + (colIdx + 1)"></span>
+                      <span class="font-mono text-dim" style="font-size: 0.68rem;" x-text="colTiles.length + ' Kacheln'"></span>
+                    </div>
+                    <template x-for="(tileId, tIdx) in colTiles" :key="tileId">
+                      <div class="dash-edit-tile"
+                           draggable="true"
+                           :class="{ 'is-hidden': dashIsHidden(tileId), 'is-dragging': dashDragTile === tileId }"
+                           @dragstart="dashDragStart($event, tileId)"
+                           @dragend="dashDragEnd()"
+                           @dragover.prevent.stop="dashDropZone = 'col-' + colIdx"
+                           @drop.prevent.stop="dashDropOnColumn(colIdx, tileId)">
+                        <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
+                          <span style="color: #64748b; font-size: 0.9rem; cursor: grab;" title="Ziehen zum Verschieben">&#8942;&#8942;</span>
+                          <div style="min-width: 0;">
+                            <div style="font-size: 0.8rem; font-weight: 600; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" x-text="dashTileLabel(tileId)"></div>
+                            <div style="font-size: 0.68rem; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" x-text="dashTileDesc(tileId)"></div>
+                          </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
+                          <button type="button" class="dash-icon-btn" title="Spalte nach links" :disabled="colIdx === 0" @click="dashShiftCol(colIdx, colIdx - 1, tileId)">&#9664;</button>
+                          <button type="button" class="dash-icon-btn" title="Nach oben" :disabled="tIdx === 0" @click="dashMoveInCol(colIdx, tileId, -1)">&#9650;</button>
+                          <button type="button" class="dash-icon-btn" title="Nach unten" :disabled="tIdx === colTiles.length - 1" @click="dashMoveInCol(colIdx, tileId, 1)">&#9660;</button>
+                          <button type="button" class="dash-icon-btn" title="Spalte nach rechts" :disabled="colIdx === 2" @click="dashShiftCol(colIdx, colIdx + 1, tileId)">&#9654;</button>
+                          <button type="button" class="dash-icon-btn"
+                                  :style="dashIsHidden(tileId) ? 'color: #f87171; border-color: rgba(248,113,113,0.4);' : 'color: #34d399;'"
+                                  :title="dashIsHidden(tileId) ? 'Kachel einblenden' : 'Kachel ausblenden'"
+                                  @click="dashToggleHidden(tileId)"
+                                  x-text="dashIsHidden(tileId) ? 'Aus' : 'An'"></button>
+                        </div>
+                      </div>
+                    </template>
+                    <div x-show="colTiles.length === 0" style="text-align: center; padding: 1.1rem 0.5rem; font-size: 0.74rem; color: #64748b;">
+                      Kachel hierher ziehen
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- MODE B: Thematic Sections Drag & Drop Editor -->
+            <div x-show="dashLayout.mode === 'sections'">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; flex-wrap: wrap; gap: 0.5rem;">
+                <div>
+                  <strong style="font-size: 0.85rem; color: #f8fafc;">Thematische Gruppen gestalten</strong>
+                  <span class="text-dim" style="font-size: 0.74rem; margin-left: 0.5rem;">Gruppen umbenennen, Farben &amp; Spaltenzahl wählen und Kacheln beliebig zuordnen</span>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" @click="dashAddSection()" :disabled="dashLayout.sections.length >= 12">
+                  + Neue Themengruppe
+                </button>
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 12px;">
+                <template x-for="(sec, secIdx) in dashLayout.sections" :key="sec.id">
+                  <div class="dash-dropzone"
+                       :class="{ 'drag-over': dashDropZone === ('sec-' + secIdx) }"
+                       @dragover.prevent="dashDropZone = 'sec-' + secIdx"
+                       @dragleave="if (dashDropZone === ('sec-' + secIdx)) dashDropZone = ''"
+                       @drop.prevent="dashDropOnSection(secIdx, '')">
+                    <!-- Section Header Controls -->
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.65rem; flex-wrap: wrap; margin-bottom: 0.65rem; padding-bottom: 0.5rem; border-bottom: 1px solid #262830;">
+                      <div style="display: flex; align-items: center; gap: 0.55rem; flex: 1; min-width: 220px;">
+                        <input type="text" x-model="sec.title" maxlength="60" placeholder="Gruppenname..."
+                               style="background: #1c1d22; border: 1px solid #363842; border-radius: 4px; color: #ffffff; font-size: 0.82rem; font-weight: 600; padding: 0.3rem 0.55rem; width: 240px; max-width: 100%;">
+                        <div style="display: inline-flex; align-items: center; gap: 5px;" title="Akzentfarbe">
+                          <template x-for="c in dashColors" :key="c.id">
+                            <button type="button" class="dash-color-dot"
+                                    :class="{ 'selected': sec.color === c.id }"
+                                    :style="'background:' + c.hex"
+                                    :title="c.label"
+                                    @click="sec.color = c.id"></button>
+                          </template>
+                        </div>
+                      </div>
+
+                      <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+                        <label style="font-size: 0.72rem; color: #94a3b8; margin: 0;">Raster:</label>
+                        <select x-model.number="sec.columns"
+                                style="background: #1c1d22; border: 1px solid #363842; border-radius: 4px; color: #e2e8f0; font-size: 0.74rem; padding: 0.2rem 0.45rem; width: auto;">
+                          <option :value="1">1 Spalte (Breit)</option>
+                          <option :value="2">2 Spalten</option>
+                          <option :value="3">3 Spalten</option>
+                        </select>
+                        <button type="button" class="dash-icon-btn" title="Gruppe nach oben" :disabled="secIdx === 0" @click="dashMoveSection(secIdx, -1)">&#9650;</button>
+                        <button type="button" class="dash-icon-btn" title="Gruppe nach unten" :disabled="secIdx === dashLayout.sections.length - 1" @click="dashMoveSection(secIdx, 1)">&#9660;</button>
+                        <button type="button" class="dash-icon-btn" style="color: #f87171;" title="Gruppe entfernen (Kacheln bleiben erhalten)" :disabled="dashLayout.sections.length <= 1" @click="dashRemoveSection(secIdx)">&#128465;</button>
+                      </div>
+                    </div>
+
+                    <!-- Section Tiles -->
+                    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 8px;">
+                      <template x-for="(tileId, tIdx) in sec.tiles" :key="tileId">
+                        <div class="dash-edit-tile" style="margin-bottom: 0;"
+                             draggable="true"
+                             :class="{ 'is-hidden': dashIsHidden(tileId), 'is-dragging': dashDragTile === tileId }"
+                             @dragstart="dashDragStart($event, tileId)"
+                             @dragend="dashDragEnd()"
+                             @dragover.prevent.stop="dashDropZone = 'sec-' + secIdx"
+                             @drop.prevent.stop="dashDropOnSection(secIdx, tileId)">
+                          <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
+                            <span style="color: #64748b; font-size: 0.9rem; cursor: grab;" title="Ziehen zum Verschieben">&#8942;&#8942;</span>
+                            <div style="min-width: 0;">
+                              <div style="font-size: 0.8rem; font-weight: 600; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" x-text="dashTileLabel(tileId)"></div>
+                              <div style="font-size: 0.68rem; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" x-text="dashTileDesc(tileId)"></div>
+                            </div>
+                          </div>
+                          <div style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
+                            <select title="In andere Gruppe verschieben"
+                                    :value="secIdx"
+                                    @change="dashMoveTileToSection($event.target.value, tileId)"
+                                    style="background: #18191d; border: 1px solid #363842; border-radius: 3px; color: #cbd5e1; font-size: 0.68rem; padding: 1px 4px; max-width: 95px;">
+                              <template x-for="(optSec, optIdx) in dashLayout.sections" :key="optSec.id">
+                                <option :value="optIdx" :selected="optIdx === secIdx" x-text="optSec.title || ('Gruppe ' + (optIdx + 1))"></option>
+                              </template>
+                            </select>
+                            <button type="button" class="dash-icon-btn" title="Nach links/oben" :disabled="tIdx === 0" @click="dashMoveInSec(secIdx, tileId, -1)">&#9650;</button>
+                            <button type="button" class="dash-icon-btn" title="Nach rechts/unten" :disabled="tIdx === sec.tiles.length - 1" @click="dashMoveInSec(secIdx, tileId, 1)">&#9660;</button>
+                            <button type="button" class="dash-icon-btn"
+                                    :style="dashIsHidden(tileId) ? 'color: #f87171; border-color: rgba(248,113,113,0.4);' : 'color: #34d399;'"
+                                    :title="dashIsHidden(tileId) ? 'Kachel einblenden' : 'Kachel ausblenden'"
+                                    @click="dashToggleHidden(tileId)"
+                                    x-text="dashIsHidden(tileId) ? 'Aus' : 'An'"></button>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                    <div x-show="sec.tiles.length === 0" style="text-align: center; padding: 0.85rem; font-size: 0.74rem; color: #64748b;">
+                      Noch keine Kacheln in dieser Themengruppe – ziehe Kacheln hierher.
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+
           {{template "partials/system_metrics.html" .}}
         </section>
 

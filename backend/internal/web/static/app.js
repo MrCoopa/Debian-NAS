@@ -82,8 +82,116 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
     return true;
   };
 
+  window.NAS_DASH_TILES = {
+    cpu_chart:   { label: "CPU Verlauf (RRD)",      desc: "Auslastungsverlauf nach Kategorien" },
+    cpu_gauge:   { label: "CPU Auslastung",         desc: "Live-Donut, Modell & Kerne/Threads" },
+    load_avg:    { label: "Load Average",           desc: "Systemlast (1 / 5 / 15 Minuten)" },
+    memory:      { label: "Arbeitsspeicher & ARC",  desc: "RAM-Nutzung & OpenZFS ARC Cache" },
+    filesystems: { label: "ZFS Dateisysteme",       desc: "Pools, Datasets, freier & belegter Platz" },
+    smart:       { label: "S.M.A.R.T. Laufwerke",   desc: "Schnellzugriff auf physische Disks" },
+    network:     { label: "Netzwerk & Durchsatz",   desc: "Interfaces, IP & Live-Traffic-Graph" },
+    services:    { label: "Systemdienste",          desc: "SSH, SMB/CIFS & OpenZFS Status" },
+    uptime:      { label: "Laufzeit (Uptime)",      desc: "Aktuelle Systemlaufzeit" },
+    system_time: { label: "Betriebssystem & Kernel",desc: "Debian-Version & aktiver Kernel" },
+    updates:     { label: "System-Updates",         desc: "GitHub-Update-Status & Schnellzugriff" }
+  };
+
+  window.NAS_DASH_COLORS = [
+    { id: "blue",    hex: "#008be5", label: "Blau" },
+    { id: "emerald", hex: "#10b981", label: "Grün" },
+    { id: "amber",   hex: "#f59e0b", label: "Amber" },
+    { id: "purple",  hex: "#a855f7", label: "Lila" },
+    { id: "rose",    hex: "#f43f5e", label: "Rot" },
+    { id: "slate",   hex: "#64748b", label: "Grau" }
+  ];
+
+  window.nasDefaultDashLayout = function () {
+    return {
+      mode: "columns",
+      columns: [
+        ["cpu_chart", "cpu_gauge", "filesystems"],
+        ["load_avg", "memory", "services", "system_time", "updates"],
+        ["uptime", "network", "smart"]
+      ],
+      sections: [
+        { id: "sec-perf",    title: "System & Performance",  color: "blue",    columns: 3, tiles: ["cpu_chart", "cpu_gauge", "load_avg", "memory"] },
+        { id: "sec-storage", title: "Storage & Festplatten", color: "emerald", columns: 2, tiles: ["filesystems", "smart"] },
+        { id: "sec-network", title: "Netzwerk & Dienste",    color: "purple",  columns: 2, tiles: ["network", "services"] },
+        { id: "sec-host",    title: "Host & Wartung",        color: "amber",   columns: 3, tiles: ["uptime", "system_time", "updates"] }
+      ],
+      hidden: []
+    };
+  };
+
+  window.nasCloneObj = function (v) {
+    return JSON.parse(JSON.stringify(v));
+  };
+
+  window.nasParseDashLayout = function (rawJson) {
+    if (!rawJson) {
+      return window.nasDefaultDashLayout();
+    }
+    try {
+      var parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+      if (!parsed || typeof parsed !== "object") {
+        return window.nasDefaultDashLayout();
+      }
+      var def = window.nasDefaultDashLayout();
+      return {
+        mode: parsed.mode === "sections" ? "sections" : "columns",
+        columns: Array.isArray(parsed.columns) && parsed.columns.length === 3 ? parsed.columns : def.columns,
+        sections: Array.isArray(parsed.sections) && parsed.sections.length > 0 ? parsed.sections : def.sections,
+        hidden: Array.isArray(parsed.hidden) ? parsed.hidden : []
+      };
+    } catch (e) {
+      return window.nasDefaultDashLayout();
+    }
+  };
+
+  window.nasDashMoveTileInList = function (list, tileId, delta) {
+    var idx = list.indexOf(tileId);
+    if (idx < 0) return;
+    var next = idx + delta;
+    if (next < 0 || next >= list.length) return;
+    list.splice(idx, 1);
+    list.splice(next, 0, tileId);
+  };
+
+  window.nasDashRelocateTile = function (containers, targetIdx, tileId, beforeTileId) {
+    for (var i = 0; i < containers.length; i++) {
+      var arr = containers[i];
+      var pos = arr.indexOf(tileId);
+      if (pos !== -1) {
+        arr.splice(pos, 1);
+      }
+    }
+    var dest = containers[targetIdx];
+    if (!dest) return;
+    if (beforeTileId) {
+      var bIdx = dest.indexOf(beforeTileId);
+      if (bIdx !== -1) {
+        dest.splice(bIdx, 0, tileId);
+        return;
+      }
+    }
+    dest.push(tileId);
+  };
+
+  window.nasSaveDashLayoutAPI = function (payload) {
+    return fetch("/api/v1/system/dashboard-layout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (resp) {
+      if (!resp.ok) {
+        throw new Error("HTTP " + resp.status);
+      }
+      return resp.json();
+    });
+  };
+
   window.nasCanBackgroundPoll = function (containerEl) {
-    if (document.hidden || !containerEl) {
+    if (document.hidden || !containerEl || window.dashEditMode) {
       return false;
     }
     var modals = document.querySelectorAll(".modal-backdrop");

@@ -1,30 +1,19 @@
-<div class="omv-dashboard-grid" id="system-metrics-container" hx-get="/ui/partials/system" hx-trigger="every 4s [currentTab === 'dashboard' && !document.hidden], nasRefresh, poolUpdate from:body, diskUpdate from:body, shareUpdate from:body, datasetUpdate from:body, snapshotUpdate from:body" hx-swap="outerHTML">
-
-  <!-- =========================================================================
-       COLUMN 1: CPU RRD, CPU UTILIZATION DONUT, FILE SYSTEMS
-       ========================================================================= -->
-  <div class="omv-column">
-
-    <!-- 1. CPU RRD-Style Chart -->
+{{define "dash_tile_cpu_chart"}}
+    <!-- CPU RRD-Style Chart -->
     <div class="omv-card">
       <div class="omv-card-title">CPU</div>
       <div class="omv-rrd-chart">
         <div class="omv-rrd-title">CPU usage - by hour</div>
         <div class="omv-rrd-svg-wrap">
           <svg viewBox="0 0 320 90" preserveAspectRatio="none" style="width: 100%; height: 100%; overflow: visible;">
-            <!-- Grid Lines -->
             <line x1="30" y1="10" x2="310" y2="10" stroke="#333333" stroke-width="1" stroke-dasharray="2 2" />
             <line x1="30" y1="35" x2="310" y2="35" stroke="#333333" stroke-width="1" stroke-dasharray="2 2" />
             <line x1="30" y1="60" x2="310" y2="60" stroke="#333333" stroke-width="1" stroke-dasharray="2 2" />
             <line x1="30" y1="80" x2="310" y2="80" stroke="#444444" stroke-width="1" />
-
-            <!-- Y-Axis Ticks -->
             <text x="24" y="14" fill="#757575" font-size="8" text-anchor="end">100</text>
             <text x="24" y="39" fill="#757575" font-size="8" text-anchor="end">60</text>
             <text x="24" y="64" fill="#757575" font-size="8" text-anchor="end">20</text>
             <text x="24" y="83" fill="#757575" font-size="8" text-anchor="end">0</text>
-
-            <!-- CPU Multi-layer Polylines / Areas -->
             <polygon fill="rgba(0, 139, 229, 0.25)" points="30,80 60,78 90,75 120,77 150,70 180,76 210,74 240,78 270,72 300,75 310,74 310,80 30,80" />
             <polyline fill="none" stroke="#008be5" stroke-width="1.5" points="30,78 60,76 90,72 120,75 150,68 180,74 210,72 240,76 270,70 300,73 310,72" />
             <polyline fill="none" stroke="#d81b60" stroke-width="1" points="30,80 60,79 90,78 120,79 150,77 180,78 210,78 240,79 270,77 300,78 310,78" />
@@ -45,16 +34,16 @@
         </div>
       </div>
     </div>
+{{end}}
 
-    <!-- 2. CPU Utilization Donut Gauge -->
+{{define "dash_tile_cpu_gauge"}}
+    <!-- CPU Utilization Donut Gauge -->
     <div class="omv-card">
       <div class="omv-card-title">CPU Utilization</div>
       <div class="omv-donut-widget-body">
         <div class="omv-donut-gauge-wrap">
           <svg class="omv-donut-svg" viewBox="0 0 100 100">
-            <!-- Background Track -->
             <circle cx="50" cy="50" r="40" stroke="#333333" stroke-width="10" fill="none" />
-            <!-- Active Cyan Arc -->
             <circle cx="50" cy="50" r="40" stroke="#008be5" stroke-width="10" fill="none"
                     stroke-dasharray="251.32"
                     stroke-dashoffset="{{sub 251.32 (mul 2.5132 .System.CPU.UsagePercent)}}"
@@ -76,8 +65,10 @@
         </div>
       </div>
     </div>
+{{end}}
 
-    <!-- 3. File Systems (Native ZFS Storage) -->
+{{define "dash_tile_filesystems"}}
+    <!-- File Systems (Native ZFS Storage) -->
     <div class="omv-card">
       <div class="omv-card-title">File Systems (OpenZFS Native)</div>
       <div class="table-responsive">
@@ -122,15 +113,10 @@
       </table>
       </div>
     </div>
+{{end}}
 
-  </div>
-
-  <!-- =========================================================================
-       COLUMN 2: LOAD AVERAGE, MEMORY DONUT, SERVICES, SYSTEM TIME
-       ========================================================================= -->
-  <div class="omv-column">
-
-    <!-- 1. Load Average Concentric Rings -->
+{{define "dash_tile_load_avg"}}
+    <!-- Load Average Concentric Rings -->
     <div class="omv-card">
       <div class="omv-card-title">Load Average</div>
       {{$l1 := 0.1}}{{$l5 := 0.1}}{{$l15 := 0.1}}
@@ -142,21 +128,16 @@
       <div class="omv-loadavg-body">
         <div class="omv-concentric-wrap">
           <svg viewBox="0 0 100 100" style="width: 100%; height: 100%; transform: rotate(-90deg);">
-            <!-- Outer Ring (1 min) -->
             <circle cx="50" cy="50" r="42" stroke="#333333" stroke-width="7" fill="none" />
             <circle cx="50" cy="50" r="42" stroke="#e91e63" stroke-width="7" fill="none"
                     stroke-dasharray="263.89"
                     stroke-dashoffset="{{sub 263.89 (mul 26.389 $l1)}}"
                     stroke-linecap="round" />
-
-            <!-- Middle Ring (5 min) -->
             <circle cx="50" cy="50" r="32" stroke="#333333" stroke-width="7" fill="none" />
             <circle cx="50" cy="50" r="32" stroke="#00e5ff" stroke-width="7" fill="none"
                     stroke-dasharray="201.06"
                     stroke-dashoffset="{{sub 201.06 (mul 20.106 $l5)}}"
                     stroke-linecap="round" />
-
-            <!-- Inner Ring (15 min) -->
             <circle cx="50" cy="50" r="22" stroke="#333333" stroke-width="7" fill="none" />
             <circle cx="50" cy="50" r="22" stroke="#ffd600" stroke-width="7" fill="none"
                     stroke-dasharray="138.23"
@@ -164,7 +145,6 @@
                     stroke-linecap="round" />
           </svg>
         </div>
-
         <div class="omv-load-bars-list">
           <div class="omv-load-item" style="border-left-color: #e91e63;">
             <span class="omv-load-val">{{$l1}}</span>
@@ -181,22 +161,21 @@
         </div>
       </div>
     </div>
+{{end}}
 
-    <!-- 2. Memory Donut Gauge (Used vs Free vs ARC) -->
+{{define "dash_tile_memory"}}
+    <!-- Memory Donut Gauge (Used vs Free vs ARC) -->
     <div class="omv-card">
       <div class="omv-card-title">Memory</div>
       <div class="omv-donut-widget-body">
         <div class="omv-donut-gauge-wrap">
           <svg class="omv-donut-svg" viewBox="0 0 100 100">
-            <!-- Free Memory (Green Arc) -->
             <circle cx="50" cy="50" r="40" stroke="#00e676" stroke-width="10" fill="none" />
-            <!-- Used Memory (Red/Coral Arc) -->
             <circle cx="50" cy="50" r="40" stroke="#ef5350" stroke-width="10" fill="none"
                     stroke-dasharray="251.32"
                     stroke-dashoffset="{{sub 251.32 (mul 2.5132 .System.Memory.UsedPercent)}}" />
           </svg>
         </div>
-
         <div class="omv-donut-stats">
           <div class="omv-donut-stat-row">
             <span class="omv-stat-num">{{formatBytes .System.Memory.TotalBytes}}</span>
@@ -219,8 +198,10 @@
         </div>
       </div>
     </div>
+{{end}}
 
-    <!-- 3. Services Active Status -->
+{{define "dash_tile_services"}}
+    <!-- Services Active Status -->
     <div class="omv-card">
       <div class="omv-card-title">Services</div>
       <div class="omv-services-list">
@@ -229,8 +210,10 @@
         <div class="omv-service-pill" style="margin-top: 6px;">OpenZFS Native Storage Engine</div>
       </div>
     </div>
+{{end}}
 
-    <!-- 4. System Time Info Tile -->
+{{define "dash_tile_system_time"}}
+    <!-- System Time Info Tile -->
     <div class="omv-card omv-info-tile">
       <svg class="omv-tile-icon" viewBox="0 0 24 24" fill="currentColor">
         <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/>
@@ -240,8 +223,10 @@
         <span class="omv-tile-val font-mono">{{if .System.OS}}{{.System.OS}}{{else}}Debian 13 (Trixie){{end}} &bull; Kernel {{if .System.Kernel}}{{.System.Kernel}}{{else}}Linux 6.12.0{{end}}</span>
       </div>
     </div>
+{{end}}
 
-    <!-- 5. Updates Available Tile -->
+{{define "dash_tile_updates"}}
+    <!-- Updates Available Tile -->
     <div class="omv-card omv-info-tile"
          @click="setTab('system')"
          style="cursor: pointer; {{if and .UpdateStatus .UpdateStatus.UpdateAvailable}}border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.08);{{end}}"
@@ -277,15 +262,10 @@
         </button>
       {{end}}
     </div>
+{{end}}
 
-  </div>
-
-  <!-- =========================================================================
-       COLUMN 3: UPTIME, NETWORK INTERFACES, S.M.A.R.T.
-       ========================================================================= -->
-  <div class="omv-column">
-
-    <!-- 1. Uptime Tile -->
+{{define "dash_tile_uptime"}}
+    <!-- Uptime Tile -->
     <div class="omv-card omv-info-tile">
       <svg class="omv-tile-icon" viewBox="0 0 24 24" fill="currentColor">
         <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm.5-13H11v6l5.2 3.2.8-1.3-4.5-2.7V7z"/>
@@ -295,8 +275,10 @@
         <span class="omv-tile-val font-mono">{{if .System.UptimeSec}}{{formatUptime .System.UptimeSec}}{{else}}{{.System.Uptime}}{{end}}</span>
       </div>
     </div>
+{{end}}
 
-    <!-- 2. Network Interfaces Card -->
+{{define "dash_tile_network"}}
+    <!-- Network Interfaces Card -->
     <div class="omv-card">
       <div class="omv-card-title" style="display: flex; justify-content: space-between; align-items: center;">
         <span>Network Interfaces</span>
@@ -305,13 +287,11 @@
           <span style="color: #008be5;">&#9650; {{if .System.NetworkIO.TxRateHuman}}{{.System.NetworkIO.TxRateHuman}}{{else}}0 B/s{{end}}</span>
         </span>
       </div>
-      <!-- Hero Green Banner for Primary Interface -->
       <div class="omv-net-hero-bar">
         <div class="omv-net-hero-name">{{range $i, $nic := .System.Network}}{{if eq $i 0}}{{$nic.Name}}{{end}}{{else}}ens32{{end}}</div>
         <div class="omv-net-hero-ip">{{range $i, $nic := .System.Network}}{{if eq $i 0}}{{$nic.IP}}/24{{end}}{{else}}192.168.100.129/24{{end}}</div>
       </div>
 
-      <!-- Live Network I/O Diagram -->
       <div class="omv-rrd-chart" style="margin: 0.6rem 0 0.8rem 0; padding: 0.5rem 0.6rem; background: rgba(0,0,0,0.3); border: 1px solid #262626; border-radius: 4px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem; font-size: 0.72rem;">
           <span style="color: #94a3b8; font-weight: 600; letter-spacing: 0.02em;">Live Traffic (Throughput)</span>
@@ -319,23 +299,16 @@
         </div>
         <div class="omv-rrd-svg-wrap" style="height: 85px; position: relative;">
           <svg viewBox="0 0 320 90" preserveAspectRatio="none" style="width: 100%; height: 100%; overflow: visible;">
-            <!-- Grid Lines -->
             <line x1="30" y1="14" x2="310" y2="14" stroke="#2a2a2a" stroke-width="1" stroke-dasharray="2 2" />
             <line x1="30" y1="44" x2="310" y2="44" stroke="#2a2a2a" stroke-width="1" stroke-dasharray="2 2" />
             <line x1="30" y1="74" x2="310" y2="74" stroke="#383838" stroke-width="1" />
-
-            <!-- Y-Axis Ticks -->
             <text x="25" y="17" fill="#757575" font-size="7.5" text-anchor="end">{{if .System.NetworkIO.MaxScale}}{{.System.NetworkIO.MaxScale}}{{else}}1M{{end}}</text>
             <text x="25" y="47" fill="#757575" font-size="7.5" text-anchor="end">{{if .System.NetworkIO.MidScale}}{{.System.NetworkIO.MidScale}}{{else}}500K{{end}}</text>
             <text x="25" y="77" fill="#757575" font-size="7.5" text-anchor="end">0</text>
-
-            <!-- Inbound (RX) Shaded Area & Line (Green) -->
             {{if .System.NetworkIO.RxAreaPoints}}
               <polygon fill="rgba(16, 185, 129, 0.22)" points="{{.System.NetworkIO.RxAreaPoints}}" />
               <polyline fill="none" stroke="#10b981" stroke-width="1.8" points="{{.System.NetworkIO.RxPoints}}" stroke-linejoin="round" />
             {{end}}
-
-            <!-- Outbound (TX) Shaded Area & Line (Blue) -->
             {{if .System.NetworkIO.TxAreaPoints}}
               <polygon fill="rgba(0, 139, 229, 0.18)" points="{{.System.NetworkIO.TxAreaPoints}}" />
               <polyline fill="none" stroke="#008be5" stroke-width="1.8" points="{{.System.NetworkIO.TxPoints}}" stroke-linejoin="round" />
@@ -399,8 +372,10 @@
       </table>
       </div>
     </div>
+{{end}}
 
-    <!-- 3. S.M.A.R.T. Disks Card -->
+{{define "dash_tile_smart"}}
+    <!-- S.M.A.R.T. Disks Card -->
     <div class="omv-card">
       <div class="omv-card-title">S.M.A.R.T.</div>
       <div class="omv-smart-disks-grid">
@@ -416,7 +391,86 @@
         {{end}}
       </div>
     </div>
+{{end}}
 
-  </div>
+{{define "dash_render_tile"}}
+  {{if eq .Tile "cpu_chart"}}{{template "dash_tile_cpu_chart" .Root}}
+  {{else if eq .Tile "cpu_gauge"}}{{template "dash_tile_cpu_gauge" .Root}}
+  {{else if eq .Tile "filesystems"}}{{template "dash_tile_filesystems" .Root}}
+  {{else if eq .Tile "load_avg"}}{{template "dash_tile_load_avg" .Root}}
+  {{else if eq .Tile "memory"}}{{template "dash_tile_memory" .Root}}
+  {{else if eq .Tile "services"}}{{template "dash_tile_services" .Root}}
+  {{else if eq .Tile "system_time"}}{{template "dash_tile_system_time" .Root}}
+  {{else if eq .Tile "updates"}}{{template "dash_tile_updates" .Root}}
+  {{else if eq .Tile "uptime"}}{{template "dash_tile_uptime" .Root}}
+  {{else if eq .Tile "network"}}{{template "dash_tile_network" .Root}}
+  {{else if eq .Tile "smart"}}{{template "dash_tile_smart" .Root}}
+  {{end}}
+{{end}}
 
+{{if and .DashboardLayout (eq .DashboardLayout.Mode "sections")}}
+<div class="dash-sections-stack" id="system-metrics-container" x-show="!dashEditMode" hx-get="/ui/partials/system" hx-trigger="every 4s [currentTab === 'dashboard' && !document.hidden], nasRefresh, poolUpdate from:body, diskUpdate from:body, shareUpdate from:body, datasetUpdate from:body, snapshotUpdate from:body" hx-swap="outerHTML">
+  {{$anyRendered := false}}
+  {{range $sec := .DashboardLayout.Sections}}
+    {{$vis := $.DashboardLayout.VisibleSectionTiles $sec}}
+    {{if gt (len $vis) 0}}
+      {{$anyRendered = true}}
+      <div class="dash-theme-section" style="--dash-accent: {{$sec.AccentHex}};">
+        <div class="dash-theme-header">
+          <span class="dash-theme-accent-bar"></span>
+          <h3 class="dash-theme-title">{{$sec.Title}}</h3>
+          <span class="dash-theme-badge">{{len $vis}}</span>
+        </div>
+        <div class="dash-theme-grid dash-cols-{{$sec.SafeColumns}}">
+          {{range $tileID := $vis}}
+            {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
+          {{end}}
+        </div>
+      </div>
+    {{end}}
+  {{end}}
+  {{if not $anyRendered}}
+    <div class="omv-card" style="text-align: center; padding: 2.5rem; color: #94a3b8;">
+      Alle Kacheln sind aktuell ausgeblendet. Klicke oben auf <strong>Dashboard anpassen</strong>, um Kacheln wieder einzublenden.
+    </div>
+  {{end}}
 </div>
+{{else if .DashboardLayout}}
+<div class="omv-dashboard-grid" id="system-metrics-container" x-show="!dashEditMode" hx-get="/ui/partials/system" hx-trigger="every 4s [currentTab === 'dashboard' && !document.hidden], nasRefresh, poolUpdate from:body, diskUpdate from:body, shareUpdate from:body, datasetUpdate from:body, snapshotUpdate from:body" hx-swap="outerHTML">
+  <div class="omv-column">
+    {{range $tileID := .DashboardLayout.VisibleColumnTiles 0}}
+      {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
+    {{end}}
+  </div>
+  <div class="omv-column">
+    {{range $tileID := .DashboardLayout.VisibleColumnTiles 1}}
+      {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
+    {{end}}
+  </div>
+  <div class="omv-column">
+    {{range $tileID := .DashboardLayout.VisibleColumnTiles 2}}
+      {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
+    {{end}}
+  </div>
+</div>
+{{else}}
+<div class="omv-dashboard-grid" id="system-metrics-container" x-show="!dashEditMode" hx-get="/ui/partials/system" hx-trigger="every 4s [currentTab === 'dashboard' && !document.hidden], nasRefresh, poolUpdate from:body, diskUpdate from:body, shareUpdate from:body, datasetUpdate from:body, snapshotUpdate from:body" hx-swap="outerHTML">
+  <div class="omv-column">
+    {{template "dash_tile_cpu_chart" .}}
+    {{template "dash_tile_cpu_gauge" .}}
+    {{template "dash_tile_filesystems" .}}
+  </div>
+  <div class="omv-column">
+    {{template "dash_tile_load_avg" .}}
+    {{template "dash_tile_memory" .}}
+    {{template "dash_tile_services" .}}
+    {{template "dash_tile_system_time" .}}
+    {{template "dash_tile_updates" .}}
+  </div>
+  <div class="omv-column">
+    {{template "dash_tile_uptime" .}}
+    {{template "dash_tile_network" .}}
+    {{template "dash_tile_smart" .}}
+  </div>
+</div>
+{{end}}

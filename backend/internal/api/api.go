@@ -52,6 +52,7 @@ type Server struct {
 	cloudsync     *cloudsync.Manager
 	notify        *notify.Manager
 	updater       *system.UpdateManager
+	dashLayout    *DashboardLayoutStore
 	staticFS      fs.FS
 	web           *web.Engine
 	startTime     time.Time
@@ -82,6 +83,10 @@ func NewServer(
 	}
 
 	mockMode := cfg == nil || cfg.MockMode
+	storageDir := "/etc/nas"
+	if cfg != nil && strings.TrimSpace(cfg.StoragePath) != "" {
+		storageDir = cfg.StoragePath
+	}
 	srv := &Server{
 		cfg:           cfg,
 		sys:           sys,
@@ -91,6 +96,7 @@ func NewServer(
 		cloudsync:     cm,
 		notify:        notify.NewManager(mockMode, ""),
 		updater:       system.NewUpdateManager(mockMode),
+		dashLayout:    NewDashboardLayoutStore(mockMode, storageDir),
 		staticFS:      staticFS,
 		web:           webEngine,
 		startTime:     time.Now(),
@@ -166,6 +172,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/system/updates/check", s.handleCheckUpdates)
 	mux.HandleFunc("POST /api/v1/system/updates/install", s.handleInstallUpdate)
 	mux.HandleFunc("POST /api/v1/system/power", s.handleSystemPower)
+	mux.HandleFunc("GET /api/v1/system/dashboard-layout", s.handleGetDashboardLayout)
+	mux.HandleFunc("POST /api/v1/system/dashboard-layout", s.handleSaveDashboardLayout)
 
 	// 2. Disks & Standby Control (45Drives Houston Chassis & SMART)
 	mux.HandleFunc("GET /api/v1/disks", s.handleListDisks)

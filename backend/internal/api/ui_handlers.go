@@ -102,6 +102,7 @@ type ViewData struct {
 	HasEmailPassword bool
 	HasPushoverToken bool
 	UpdateStatus     system.UpdateStatus
+	DashboardLayout  *DashboardLayout
 }
 
 type viewFetchMask struct {
@@ -381,6 +382,8 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 	if s.updater != nil {
 		vd.UpdateStatus = s.updater.GetStatus()
 	}
+	dl := s.getDashboardLayout()
+	vd.DashboardLayout = &dl
 
 	s.populateNotificationsAndJobs(vd)
 	return vd
