@@ -21,13 +21,14 @@ Ein kompromisslos schnelles, leichtgewichtiges NAS-Betriebssystem-Frontend und D
 
 ## Highlights (DE)
 
-* **OpenMediaVault 6 / 7 Dark Dashboard Design:**
-  * **Authentisches OMV-Designsystem:** Markante blaue Menüleiste (`#008be5`), dunkle Seitenleiste (`#181818`), Breadcrumb-Navigation (`🏠 | Dashboard`) und 3-spaltiges Dashboard-Raster.
-  * **Echte Dashboard-Widgets:** CPU RRD-Graph, CPU-Auslastungs-Donut, konzentrische Load-Average-Ringe (1m, 5m, 15m), Memory-Donut (mit ZFS ARC-Erkennung), aktive Dienst-Pills (SSH, SMB, ZFS), Systemzeit, Uptime, Netzwerk-Interface-Übersicht und S.M.A.R.T.-Festplatten-Kacheln.
-  * **100% englischsprachiges Web-Interface:** Durchgängig in englischer Sprache gehalten (Dashboard, Tabellen, Konfigurations-Modale und Benachrichtigungen).
-* **Nativer OpenZFS-Unterbau (First-Class Core Engine):**
+* **OpenMediaVault 6 / 7 Dark Dashboard Design (Frei anpassbar per Drag & Drop):**
+  * **Authentisches OMV-Designsystem:** Markante blaue Menüleiste (`#008be5`), dunkle Seitenleiste (`#181818`), Breadcrumb-Navigation (`🏠 | Dashboard`) und responsives Kachel-Layout.
+  * **Frei konfigurierbares Dashboard (`3-Spalten` & `Thematisch`):** Direkt im Dashboard umschaltbar zwischen klassischer **3-Spalten-Ansicht** und **thematischen Sektionen** (eigene Gruppennamen, 6 Akzentfarben, 1–3 Spalten Breite pro Gruppe). Alle 11 Kacheln lassen sich per **Drag & Drop** (sowie Pfeil-/Touch-Steuerung) frei anordnen oder einzeln ein-/ausblenden; gespeichert wird zentral auf dem NAS (`/etc/nas/dashboard_layout.json`), gültig für alle Geräte und Browser.
+  * **Echte Dashboard-Widgets:** CPU RRD-Graph, CPU-Auslastungs-Donut, konzentrische Load-Average-Ringe (1m, 5m, 15m), Memory-Donut (inkl. ZFS ARC Live-Anzeige & Schnellzugriff auf das ARC-Tuning), aktive Dienst-Pills (SSH, SMB, ZFS), System-/Kernel-Info, Uptime, Netzwerk-Interface-Übersicht mit Live-Traffic-Graph, Update-Status und S.M.A.R.T.-Festplatten-Kacheln.
+* **Nativer OpenZFS-Unterbau & Live-ARC-Tuning (First-Class Core Engine):**
   * **Kein optionales Plugin:** Anders als bei OpenMediaVault, wo ZFS lediglich über Third-Party-Plugins (omv-extras) nachgerüstet wird, ist OpenZFS in **Debian NAS** das fundamentale, native Kernspeichersystem.
-  * **Umfassende ZFS-Verwaltung:** Pools, VDEV-Topologien, Datasets, Zvols, Point-in-Time Snapshots, Klone, Scrubbing, TRIM und zerstörungsgeschützte Danger-Modals direkt integriert.
+  * **Umfassende ZFS-Verwaltung:** Pools, VDEV-Topologien, Datasets, Zvols, Point-in-Time Snapshots, periodische Snapshot-Tasks mit Retention-Pruning, Klone, Scrubbing, TRIM und zerstörungsgeschützte Danger-Modals direkt integriert.
+  * **OpenZFS ARC Memory Tuning:** Live-Begrenzung von `zfs_arc_max` / `zfs_arc_min` im laufenden Betrieb inkl. Reboot-Persistenz in `/etc/modprobe.d/zfs.conf`.
 * **Modernes Zero-JavaScript-Build Frontend (Go + HTMX + Alpine.js):**
   * **Kein Virtual-DOM- oder SPA-Ballast:** Saubere, modulare Go-Templates (`html/template`) statt monolithischem JavaScript.
   * **Flackerfreie Live-Telemetrie:** ZFS-Scrub-Fortschritt, Systemmetriken und Standby-Zustände werden live aktualisiert.
@@ -36,7 +37,7 @@ Ein kompromisslos schnelles, leichtgewichtiges NAS-Betriebssystem-Frontend und D
 * **HDD-Standby funktioniert wirklich:**
   * System- und Statusabfragen wecken schlafende Festplatten **niemals** auf (`smartctl -n standby` und non-intrusives `hdparm -C`).
   * Alle ZFS-Datasets werden standardmäßig mit **`atime=off`** angelegt, sodass Lesezugriffe die Festplatten nicht permanent wachhalten.
-  * Automatisches Spindown-Management via `hd-idle` und konfigurierbare Timer (Default 30 Minuten).
+  * Automatisches Spindown-Management via `hd-idle` und konfigurierbare Timer (Default 30 Minuten), gebunden an **eindeutige Hardware-IDs (`/dev/disk/by-id/` / Seriennummer)** – unabhängig von wechselnden `/dev/sdX`-Buchstaben nach einem Reboot.
   * 180s SCSI-Block-Timeout, `allow_restart=1` (für LSI SAS HBAs wie 9500-8i bei `Sense Key: Not Ready`) und `failmode=wait` verhindern ZFS-Pool-Suspends beim 15–20s Anlauf großer Enterprise-HDDs.
 * **Notifications, Jobs & System Center (Glocken-Icon & „Notifications“-Menüpunkt):**
   * **Glocken-Dropdown:** Live-Tracking von ZFS Scrubs (inkl. Fortschrittsbalken), Cloud Sync Tasks, Snapshot-Tasks, S.M.A.R.T.-Tests, Warnungen und Ereignis-Log.
@@ -48,15 +49,15 @@ Ein kompromisslos schnelles, leichtgewichtiges NAS-Betriebssystem-Frontend und D
 * **Single-Binary-Architektur & Sicherheit (Go):**
   * Der gesamte Daemon inklusive Web-UI (HTML-Templates, CSS, Icons, HTMX, Alpine) wird in **eine einzige statische Binärdatei** kompiliert (`nasd`).
   * Startzeit: < 10 Millisekunden, RAM-Verbrauch: **nur ca. 15–25 MB RSS**.
-  * **Echte System-Authentifizierung:** Login-Prüfung gegen Linux `/etc/shadow` (yescrypt/SHA-512), Samba `pdbedit` und Web-UI-Benutzerhashes; verschlüsselte CloudSync-/Notification-Secrets werden niemals im Klartext ins HTML/JSON gerendert.
+  * **Echte System-Authentifizierung & Session-Schutz:** Serverseitige 256-Bit-Sessions (`nas_session`, 3h TTL), Admin-Zugriffskontrolle, IP-basiertes Login-Rate-Limiting sowie Passwortprüfung gegen Linux `/etc/shadow` (yescrypt/SHA-512), Samba `pdbedit` und Web-UI-Benutzerhashes; verschlüsselte CloudSync-/Notification-Secrets werden niemals im Klartext ins HTML/JSON gerendert.
   * **PostgreSQL `PGDATA`-Schutz:** Automatische Erkennung von `PG_VERSION`-Ordnern bewahrt zwingende `0700`-Berechtigungen bei Cloud-Restores und Share-Berechtigungsreparaturen.
 * **Dateifreigaben & Benutzerverwaltung:**
-  * **Samba (SMB):** Inklusive nativer Windows-Netzwerkerkennung (`wsdd2`), macOS Time Machine-Unterstützung und Benutzerverwaltung.
+  * **Samba (SMB):** Inklusive nativer Windows-Netzwerkerkennung (`wsdd2`), aktivem `kernel change notify` (`inotify`) für lokale Dateiänderungen, macOS Time Machine-Unterstützung und Benutzerverwaltung.
   * **NFS Kernel Server:** Hohe I/O-Performance für Linux-Clients, Proxmox VE und Virtualisierung.
 * **Cloud Sync Tasks nach TrueNAS-Vorbild (Bare-Metal Rclone Engine):**
   * 100% Linux-nativ & ohne Docker-Overhead.
   * Hetzner Storage Box (SFTP), S3, B2, WebDAV, Google Drive, OneDrive.
-  * Zero-Knowledge Client-Side AES-256 Encryption & Filename Encryption.
+  * Zero-Knowledge Client-Side Encryption (`rclone crypt` mit Passphrase + Master Salt `password2`, voll kompatibel zu TrueNAS) & wählbare Filename Encryption (`standard`, `obfuscate`, `off`) inkl. **1-Klick „Restore from Cloud“**.
   * Freie Cronjob-Planung (`m h dom mon dow`) inkl. Presets, automatischer `SIGINT`-/`SIGKILL`-Stall-Überwachung (bei 0 B/s SFTP-Hängern) und benutzerdefinierter Remote-Pfade.
 
 ---
@@ -90,7 +91,7 @@ http://<ip-deines-nas>:8080
 
 ### Methode B: Manuell per Terminal
 ```bash
-cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd ./cmd/nasd && sudo systemctl restart nasd.service
+cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd.new ./cmd/nasd && sudo mv -f /opt/debian-nas/bin/nasd.new /opt/debian-nas/bin/nasd && sudo systemctl restart nasd.service
 ```
 Alternativ über das vollständige Installations-Skript:
 ```bash
@@ -173,13 +174,14 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
 
 ## Highlights (EN)
 
-* **OpenMediaVault 6 / 7 Dark Dashboard Design:**
-  * **Authentic OMV Design System:** Distinctive blue topbar (`#008be5`), dark charcoal sidebar (`#181818`), breadcrumb navigation (`🏠 | Dashboard`), and responsive 3-column dashboard grid.
-  * **Real Dashboard Widgets:** CPU RRD graph, CPU utilization donut, concentric load average rings (1m, 5m, 15m), memory donut (with ZFS ARC auto-detection), active service pills (SSH, SMB, ZFS), system time, uptime, network interface overview, and S.M.A.R.T. physical disk tiles.
-  * **100% English Web Interface:** Clean and consistent English terminology throughout the entire WebUI (Dashboard, tables, configuration modals, and notifications).
-* **Native OpenZFS Foundation (First-Class Core Engine):**
+* **OpenMediaVault 6 / 7 Dark Dashboard Design (Customizable via Drag & Drop):**
+  * **Authentic OMV Design System:** Distinctive blue topbar (`#008be5`), dark charcoal sidebar (`#181818`), breadcrumb navigation (`🏠 | Dashboard`), and responsive dashboard layouts.
+  * **Customizable Columns & Thematic Sections:** Instantly switch between the **3-Column Grid** and **Thematic Sections** (custom section titles, 6 accent colors, 1–3 columns per group). Rearrange any of the 11 tiles via **Drag & Drop** (or arrow/touch controls) and show/hide individual widgets; persisted centrally on the NAS (`/etc/nas/dashboard_layout.json`) across all devices and browsers.
+  * **Real Dashboard Widgets:** CPU RRD graph, CPU utilization donut, concentric load average rings (1m, 5m, 15m), memory donut (with ZFS ARC auto-detection & quick tune button), active service pills (SSH, SMB, ZFS), OS/kernel info, uptime, network interface overview with live throughput chart, update status, and S.M.A.R.T. physical disk tiles.
+* **Native OpenZFS Foundation & Live ARC Tuning (First-Class Core Engine):**
   * **No Optional Plugin:** Unlike OpenMediaVault, where ZFS is only retrofitted through third-party plugins (omv-extras), OpenZFS in **Debian NAS** is the fundamental, native core storage system.
-  * **Comprehensive ZFS Management:** Pools, VDEV topologies, datasets, zvols, point-in-time snapshots, clones, scrubbing, TRIM, and destructive action confirmation modals are directly built-in.
+  * **Comprehensive ZFS Management:** Pools, VDEV topologies, datasets, zvols, point-in-time snapshots, periodic snapshot tasks with retention pruning, clones, scrubbing, TRIM, and destructive action confirmation modals are directly built-in.
+  * **OpenZFS ARC Memory Tuning:** Configure live `zfs_arc_max` / `zfs_arc_min` limits at runtime with automatic persistence in `/etc/modprobe.d/zfs.conf`.
 * **Modern Zero-JavaScript-Build Frontend (Go + HTMX + Alpine.js):**
   * **No Virtual DOM or SPA Overhead:** Clean, modular Go templates (`html/template`) instead of monolithic JavaScript frameworks.
   * **Flicker-Free Live Telemetry:** ZFS scrub progress, system metrics, and disk standby states update seamlessly without jumping or loss of UI focus.
@@ -202,16 +204,16 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
 * **Single-Binary Architecture & Security (Go):**
   * The entire daemon including the WebUI (HTML templates, CSS, icons, HTMX, Alpine) compiles into **a single static binary** (`nasd`).
   * Startup time: < 10 milliseconds; idle RAM usage: **only ~15–25 MB RSS**.
-  * **Real System Password Verification:** Validates Web-UI logins against `/etc/shadow` (yescrypt/SHA-512), Samba `pdbedit`, and stored NAS user hashes; protects `/api/v1/*`, `/ui/actions/*`, and `/ui/partials/*` routes; masks encryption and notification secrets in HTML/API outputs.
+  * **Real System Password Verification & Session Security:** Server-side 256-bit sessions (`nas_session`, 3h TTL), admin role enforcement, per-IP login rate limiting, and credential validation against `/etc/shadow` (yescrypt/SHA-512), Samba `pdbedit`, and stored NAS user hashes; protects `/api/v1/*`, `/ui/actions/*`, and `/ui/partials/*` routes; masks encryption and notification secrets in HTML/API outputs.
   * **PostgreSQL `PGDATA` Preservation:** Automatically detects `PG_VERSION` directories during Cloud Restores and permission repairs to preserve strict `0700` permissions and ownership.
 * **File Shares & User Management:**
-  * **Samba (SMB):** Native Windows network discovery (`wsdd2`), macOS Time Machine support, and granular user/guest permissions.
+  * **Samba (SMB):** Native Windows network discovery (`wsdd2`), `kernel change notify` (`inotify`) for local filesystem updates, macOS Time Machine support, and granular user/guest permissions.
   * **NFS Kernel Server:** Low-latency exports for Linux clients, Proxmox VE, and virtualization clusters.
 * **TrueNAS-Style Cloud Sync Tasks (Bare-Metal Rclone Engine):**
   * **100% Linux Native & Container-Free:** Maximum throughput and minimal latency through direct OS process execution on Debian 13.
   * **Multi-Cloud & SFTP Support:** Ready-to-use profiles for **Hetzner Storage Box (SFTP)**, Nextcloud/ownCloud (WebDAV), Backblaze B2, Amazon S3 / S3-compatible object storage (MinIO, Wasabi, Cloudflare R2), Google Drive, and Microsoft OneDrive.
-  * **Standard TrueNAS Transfer Modes:** `COPY`, `SYNC`, and `MOVE`.
-  * **Zero-Knowledge Client-Side Encryption:** AES-256 Rclone Crypt in memory with independent passphrases and master salts.
+  * **Standard TrueNAS Transfer Modes:** `COPY`, `SYNC`, and `MOVE` plus **1-Click Restore from Cloud**.
+  * **Zero-Knowledge Client-Side Encryption:** `rclone crypt` in memory with independent passphrases and master salts (`password2`, fully TrueNAS-compatible).
   * **Granular Filename Encryption:** `Off (Plain Names)` for readable folders with 100% encrypted contents, or `Standard` for full AES-256-EME obfuscation.
 * **Hardware-Agnostic Storage Management:**
   * Disks identified via persistent paths (`/dev/disk/by-id/`).
@@ -248,7 +250,7 @@ http://<nas-ip-address>:8080
 
 ### Option B: Manual CLI Update
 ```bash
-cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd ./cmd/nasd && sudo systemctl restart nasd.service
+cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd.new ./cmd/nasd && sudo mv -f /opt/debian-nas/bin/nasd.new /opt/debian-nas/bin/nasd && sudo systemctl restart nasd.service
 ```
 Or re-run the full installer:
 ```bash

@@ -8,13 +8,14 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
 
 ## Highlights
 
-* **OpenMediaVault 6 / 7 Dark Dashboard Design:**
-  * **Authentic OMV Design System:** Distinctive blue topbar (`#008be5`), dark charcoal sidebar (`#181818`), breadcrumb navigation (`🏠 | Dashboard`), and responsive 3-column dashboard grid.
-  * **Real Dashboard Widgets:** CPU RRD graph, CPU utilization donut, concentric load average rings (1m, 5m, 15m), memory donut (with ZFS ARC auto-detection), active service pills (SSH, SMB, ZFS), system time, uptime, network interface overview, and S.M.A.R.T. physical disk tiles.
-  * **100% English Web Interface:** Clean and consistent English terminology throughout the entire WebUI (Dashboard, tables, configuration modals, and notifications).
-* **Native OpenZFS Foundation (First-Class Core Engine):**
+* **OpenMediaVault 6 / 7 Dark Dashboard Design (Customizable via Drag & Drop):**
+  * **Authentic OMV Design System:** Distinctive blue topbar (`#008be5`), dark charcoal sidebar (`#181818`), breadcrumb navigation (`🏠 | Dashboard`), and responsive dashboard layouts.
+  * **Customizable Columns & Thematic Sections:** Instantly switch between the **3-Column Grid** and **Thematic Sections** (custom section titles, 6 accent colors, 1–3 columns per group). Rearrange any of the 11 tiles via **Drag & Drop** (or arrow/touch controls) and show/hide individual widgets; persisted centrally on the NAS (`/etc/nas/dashboard_layout.json`) across all devices and browsers.
+  * **Real Dashboard Widgets:** CPU RRD graph, CPU utilization donut, concentric load average rings (1m, 5m, 15m), memory donut (with ZFS ARC auto-detection & quick tune button), active service pills (SSH, SMB, ZFS), OS/kernel info, uptime, network interface overview with live throughput chart, update status, and S.M.A.R.T. physical disk tiles.
+* **Native OpenZFS Foundation & Live ARC Tuning (First-Class Core Engine):**
   * **No Optional Plugin:** Unlike OpenMediaVault, where ZFS is only retrofitted through third-party plugins (omv-extras), OpenZFS in **Debian NAS** is the fundamental, native core storage system.
-  * **Comprehensive ZFS Management:** Pools, VDEV topologies, datasets, zvols, point-in-time snapshots, clones, scrubbing, TRIM, and destructive action confirmation modals are directly built-in.
+  * **Comprehensive ZFS Management:** Pools, VDEV topologies, datasets, zvols, point-in-time snapshots, periodic snapshot tasks with retention pruning, clones, scrubbing, TRIM, and destructive action confirmation modals are directly built-in.
+  * **OpenZFS ARC Memory Tuning:** Configure live `zfs_arc_max` / `zfs_arc_min` limits at runtime with automatic persistence in `/etc/modprobe.d/zfs.conf`.
 * **Modern Zero-JavaScript-Build Frontend (Go + HTMX + Alpine.js):**
   * **No Virtual DOM or SPA Overhead:** Clean, modular Go templates (`html/template`) instead of monolithic JavaScript frameworks.
   * **Flicker-Free Live Telemetry:** ZFS scrub progress, system metrics, and disk standby states update seamlessly without jumping or loss of UI focus.
@@ -33,7 +34,7 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
   * The entire daemon including the WebUI (HTML templates, CSS, icons, HTMX, Alpine) compiles into **a single static binary** (`nasd`).
   * Startup time: < 10 milliseconds.
   * Idle RAM usage: **only ~15–25 MB RSS**.
-  * **Real System Password Verification:** Validates Web-UI logins against `/etc/shadow`, Samba `pdbedit`, and stored NAS user hashes; enforces auth across `/api/v1/*`, `/ui/actions/*`, and `/ui/partials/*`; preserves PostgreSQL `PGDATA` (`0700`) directories on restore and permission repairs; masks encryption and notification secrets in HTML/JSON.
+  * **Real System Password Verification & Session Security:** Server-side 256-bit sessions (`nas_session`, 3h TTL), admin role enforcement, per-IP login rate limiting, and credential validation against `/etc/shadow`, Samba `pdbedit`, and stored NAS user hashes; enforces auth across `/api/v1/*`, `/ui/actions/*`, and `/ui/partials/*`; preserves PostgreSQL `PGDATA` (`0700`) directories on restore and permission repairs; masks encryption and notification secrets in HTML/JSON.
 * **Notifications, Jobs & System Center (Topbar Bell & Dedicated „Notifications“ Tab):**
   * **Live Status Indicator:** Real-time badge dot (pulsing blue when jobs are active, red for critical alerts, amber for warnings, green for all healthy).
   * **Email (SMTP) & Pushover Channels:** Configure SMTP (STARTTLS/SSL) and Pushover alerts directly in the **Notifications** sidebar tab with live test buttons, anti-spam cooldowns, and a 30-entry delivery log.
@@ -79,6 +80,7 @@ Debian-Nas/
 │   │   ├── api/                    # REST API & HTMX UI Handlers
 │   │   │   ├── api.go
 │   │   │   ├── ui_handlers.go
+│   │   │   ├── dashboard_layout.go # Customizable dashboard layout store & endpoints
 │   │   │   └── notifications_test.go
 │   │   ├── web/                    # Go Template Engine & Web Assets
 │   │   │   ├── web.go              # //go:embed templates/* & static/*
@@ -156,7 +158,7 @@ http://<nas-ip-address>:8080
 To update your running installation manually via terminal:
 
 ```bash
-cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd ./cmd/nasd && sudo systemctl restart nasd.service
+cd /opt/debian-nas && git pull && cd backend && CGO_ENABLED=0 go build -ldflags="-s -w" -o /opt/debian-nas/bin/nasd.new ./cmd/nasd && sudo mv -f /opt/debian-nas/bin/nasd.new /opt/debian-nas/bin/nasd && sudo systemctl restart nasd.service
 ```
 
 Or re-run the full installer:
@@ -413,15 +415,12 @@ When **🔒 Client-Side Encryption** is enabled, the daemon dynamically creates 
 
 If your NAS fails or data is accidentally lost, backups can be restored in two ways:
 
-#### Method A: Via Debian NAS WebUI (PULL Task)
-1. Create a new task with **Direction:** `PULL (Cloud → Local NAS)`.
-2. Select your remote and subpath as the source (e.g. `/backup/SSD-MIRROR/mail-archiver`).
-3. Select your local target ZFS dataset (e.g. `/mnt/SSD-MIRROR/mail-archiver`).
-4. Enable **Client-Side Encryption** and enter the same password and salt.
-5. Click **Run Now** — all data is downloaded, decrypted transparently, and restored to your dataset.
+#### Method A: Via Debian NAS WebUI (1-Click Restore or PULL Task)
+* **1-Click Restore:** Open the **`⋮` Actions** menu on any existing Cloud Sync task and click **Restore from Cloud** — missing or modified files are safely downloaded and decrypted in non-destructive `COPY` mode without deleting local files.
+* **Dedicated PULL Task:** Create a task with **Direction:** `PULL (Cloud → Local NAS)`, select your remote subpath and local ZFS dataset, enter your encryption password and master salt, and click **Run Now**.
 
 #### Method B: Standalone Restore via Rclone CLI (Any PC / Mac / Linux)
-Because Debian NAS uses standard Rclone Crypt, you are **never locked in** and can restore files on any computer:
+Because Debian NAS uses standard Rclone Crypt (`password` + `password2`), you are **never locked in** and can restore files on any computer:
 
 ```bash
 # 1. Install Rclone
@@ -435,12 +434,13 @@ rclone config create Hetzner sftp \
     pass="YOUR_STORAGEBOX_PASSWORD" \
     known_hosts_file="none"
 
-# 3. Configure Crypt overlay (set filename_encryption="off" if plain names was used)
+# 3. Configure Crypt overlay (set filename_encryption="off" directory_name_encryption="false" if plain names was used)
 rclone config create RestoreCrypt crypt \
     remote="Hetzner:backup/SSD-MIRROR/mail-archiver" \
     password="YOUR_ENCRYPTION_PASSWORD" \
-    salt="YOUR_MASTER_SALT" \
-    filename_encryption="off"
+    password2="YOUR_MASTER_SALT" \
+    filename_encryption="off" \
+    directory_name_encryption="false"
 
 # 4. Restore files transparently decrypted
 rclone copy RestoreCrypt: /mnt/RESTORE/mail-archiver -P --create-empty-src-dirs
