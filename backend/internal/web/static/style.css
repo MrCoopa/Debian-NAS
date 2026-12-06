@@ -1366,6 +1366,22 @@ form.htmx-request button[type="submit"],
   padding: 1px 7px;
 }
 
+.omv-dashboard-grid.dash-grid-cols-1 {
+  grid-template-columns: 1fr;
+}
+
+.omv-dashboard-grid.dash-grid-cols-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.omv-dashboard-grid.dash-grid-cols-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.omv-dashboard-grid.dash-grid-cols-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .dash-theme-grid {
   display: grid;
   gap: 16px;
@@ -1384,15 +1400,33 @@ form.htmx-request button[type="submit"],
   grid-template-columns: repeat(3, 1fr);
 }
 
+.dash-theme-grid.dash-cols-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+@media (max-width: 1550px) {
+  .omv-dashboard-grid.dash-grid-cols-4,
+  .dash-theme-grid.dash-cols-4 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
 @media (max-width: 1250px) {
-  .dash-theme-grid.dash-cols-3 {
+  .omv-dashboard-grid.dash-grid-cols-3,
+  .omv-dashboard-grid.dash-grid-cols-4,
+  .dash-theme-grid.dash-cols-3,
+  .dash-theme-grid.dash-cols-4 {
     grid-template-columns: repeat(2, 1fr);
   }
 }
 
 @media (max-width: 850px) {
+  .omv-dashboard-grid.dash-grid-cols-2,
+  .omv-dashboard-grid.dash-grid-cols-3,
+  .omv-dashboard-grid.dash-grid-cols-4,
   .dash-theme-grid.dash-cols-2,
-  .dash-theme-grid.dash-cols-3 {
+  .dash-theme-grid.dash-cols-3,
+  .dash-theme-grid.dash-cols-4 {
     grid-template-columns: 1fr;
   }
 }
@@ -1408,7 +1442,7 @@ form.htmx-request button[type="submit"],
 
 .dash-editor-cols {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(var(--dash-edit-cols, 3), 1fr);
   gap: 14px;
 }
 

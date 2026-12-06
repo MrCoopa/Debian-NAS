@@ -345,6 +345,44 @@ func funcMap() template.FuncMap {
 		"lower":     strings.ToLower,
 		"upper":     strings.ToUpper,
 		"join":      strings.Join,
+		"sliceLen": func(slice interface{}) int {
+			n := 0
+			iterateSlice(slice, func(_ interface{}) bool {
+				n++
+				return true
+			})
+			return n
+		},
+		"joinSafe": func(slice interface{}, sep string) string {
+			var parts []string
+			iterateSlice(slice, func(item interface{}) bool {
+				s := strings.TrimSpace(fmt.Sprint(item))
+				if s != "" {
+					parts = append(parts, s)
+				}
+				return true
+			})
+			return strings.Join(parts, sep)
+		},
+		"isUnbrowseable": func(item interface{}) bool {
+			if item == nil {
+				return false
+			}
+			v := reflect.ValueOf(item)
+			if v.IsValid() {
+				m := v.MethodByName("IsBrowseable")
+				if m.IsValid() && m.Type().NumIn() == 0 && m.Type().NumOut() == 1 && m.Type().Out(0).Kind() == reflect.Bool {
+					return !m.Call(nil)[0].Bool()
+				}
+			}
+			for _, key := range []string{"Browseable", "Browsable"} {
+				raw := strings.ToLower(strings.TrimSpace(getMapOrField(item, key)))
+				if raw == "false" || raw == "no" || raw == "0" {
+					return true
+				}
+			}
+			return false
+		},
 		"hasPrefix": strings.HasPrefix,
 		"contains":  strings.Contains,
 		"hasString": func(slice interface{}, target string) bool {

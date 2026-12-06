@@ -15,7 +15,7 @@ func TestDashboardLayoutStore_PersistenceAndNormalization(t *testing.T) {
 	store := NewDashboardLayoutStore(false, dir)
 
 	def := store.Get()
-	if def.Mode != "columns" || len(def.Columns) != 3 || len(def.Sections) != 4 {
+	if def.Mode != "columns" || def.ColumnCount != 3 || len(def.Columns) != 4 || len(def.Sections) != 4 {
 		t.Fatalf("unexpected default layout: %+v", def)
 	}
 

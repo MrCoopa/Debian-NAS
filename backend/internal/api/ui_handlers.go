@@ -75,6 +75,7 @@ type ViewData struct {
 	Pools            []*zfs.Pool
 	ImportablePools  []*zfs.ImportablePool
 	Datasets         []*zfs.Dataset
+	SmbGlobal        shares.SmbGlobalConfig
 	SmbShares        []*shares.SmbShare
 	NfsExports       []*shares.NfsExport
 	Users            []shares.StorageUser
@@ -314,11 +315,15 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 		snapTasks = s.zfs.ListSnapshotTasks()
 	}
 
+	var smbGlobal shares.SmbGlobalConfig
 	var smbShares []*shares.SmbShare
 	var nfsExports []*shares.NfsExport
-	if mask.shares && s.shares != nil {
-		smbShares, _ = s.shares.ListSmb()
-		nfsExports, _ = s.shares.ListNfs()
+	if s.shares != nil {
+		smbGlobal = s.shares.GetSmbGlobalConfig()
+		if mask.shares {
+			smbShares, _ = s.shares.ListSmb()
+			nfsExports, _ = s.shares.ListNfs()
+		}
 	}
 
 	var users []shares.StorageUser
@@ -359,6 +364,7 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 		Pools:           pools,
 		ImportablePools: importablePools,
 		Datasets:        datasets,
+		SmbGlobal:       smbGlobal,
 		SmbShares:       smbShares,
 		NfsExports:      nfsExports,
 		Users:           users,
@@ -1366,35 +1372,142 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		parseFormBool := func(key string, fallback bool) bool {
+			vals, ok := r.Form[key]
+			if !ok || len(vals) == 0 {
+				return fallback
+			}
+			// Take last submitted value (standard HTML hidden false + checkbox true pattern)
+			v := strings.ToLower(strings.TrimSpace(vals[len(vals)-1]))
+			return v == "true" || v == "on" || v == "1" || v == "yes"
+		}
+
 		if _, hasCommentField := r.Form["comment"]; !hasCommentField && comment == "" && existingShare != nil {
 			comment = existingShare.Comment
 		}
-		timeMachine := r.FormValue("time_machine") == "true" || r.FormValue("time_machine") == "on" || r.FormValue("time_machine") == "1"
-		if _, hasTmField := r.Form["time_machine"]; !hasTmField && existingShare != nil {
-			timeMachine = existingShare.TimeMachine
+
+		defTM := false
+		defBrowse := true
+		defABE := false
+		defRecycle := false
+		defVeto := false
+		defDisabled := false
+		defPreset := "default"
+		defEncrypt := "default"
+		defHostsAllow := ""
+		defHostsDeny := ""
+		defForceUser := ""
+		defCreateMask := ""
+		defDirMask := ""
+		if existingShare != nil {
+			defTM = existingShare.TimeMachine
+			defBrowse = existingShare.IsBrowseable()
+			defABE = existingShare.AccessBasedEnum
+			defRecycle = existingShare.RecycleBin
+			defVeto = existingShare.VetoFiles
+			defDisabled = existingShare.Disabled
+			if existingShare.Preset != "" {
+				defPreset = existingShare.Preset
+			}
+			if existingShare.SmbEncrypt != "" {
+				defEncrypt = existingShare.SmbEncrypt
+			}
+			defHostsAllow = existingShare.HostsAllow
+			defHostsDeny = existingShare.HostsDeny
+			defForceUser = existingShare.ForceUser
+			defCreateMask = existingShare.CreateMask
+			defDirMask = existingShare.DirectoryMask
+		}
+
+		timeMachine := parseFormBool("time_machine", defTM)
+		browseableVal := parseFormBool("browseable", defBrowse)
+		accessBasedEnum := parseFormBool("access_based_enum", defABE)
+		recycleBin := parseFormBool("recycle_bin", defRecycle)
+		vetoFiles := parseFormBool("veto_files", defVeto)
+
+		disabled := defDisabled
+		if _, hasEnabled := r.Form["enabled"]; hasEnabled {
+			disabled = !parseFormBool("enabled", !defDisabled)
+		} else if _, hasDisabled := r.Form["disabled"]; hasDisabled {
+			disabled = parseFormBool("disabled", defDisabled)
+		}
+
+		preset := strings.TrimSpace(r.FormValue("preset"))
+		if _, hasPreset := r.Form["preset"]; !hasPreset {
+			preset = defPreset
+		}
+
+		smbEncrypt := strings.TrimSpace(r.FormValue("smb_encrypt"))
+		if _, hasEnc := r.Form["smb_encrypt"]; !hasEnc {
+			smbEncrypt = defEncrypt
+		}
+
+		hostsAllow := strings.TrimSpace(r.FormValue("hosts_allow"))
+		if _, hasHA := r.Form["hosts_allow"]; !hasHA {
+			hostsAllow = defHostsAllow
+		}
+
+		hostsDeny := strings.TrimSpace(r.FormValue("hosts_deny"))
+		if _, hasHD := r.Form["hosts_deny"]; !hasHD {
+			hostsDeny = defHostsDeny
+		}
+
+		forceUser := strings.TrimSpace(r.FormValue("force_user"))
+		if _, hasFU := r.Form["force_user"]; !hasFU {
+			forceUser = defForceUser
+		}
+
+		createMask := strings.TrimSpace(r.FormValue("create_mask"))
+		dirMask := strings.TrimSpace(r.FormValue("directory_mask"))
+		if permMode := strings.TrimSpace(r.FormValue("perm_mode")); permMode != "" {
+			if parts := strings.SplitN(permMode, ":", 2); len(parts) == 2 {
+				createMask = strings.TrimSpace(parts[0])
+				dirMask = strings.TrimSpace(parts[1])
+			}
+		} else {
+			if _, hasCM := r.Form["create_mask"]; !hasCM {
+				createMask = defCreateMask
+			}
+			if _, hasDM := r.Form["directory_mask"]; !hasDM {
+				dirMask = defDirMask
+			}
 		}
 
 		users := r.Form["valid_users"]
 		if len(users) == 0 {
 			users = r.Form["users"]
 		}
-		readOnly := (access == "readonly") || (r.FormValue("read_only") == "true")
+		roUsers := r.Form["read_only_users"]
+		readOnly := (access == "readonly") || (r.FormValue("read_only") == "true") || (preset == "readonly")
 		guestOk := (access == "guest")
 
 		smb := &shares.SmbShare{
-			Name:        name,
-			Path:        path,
-			Comment:     comment,
-			ValidUsers:  users,
-			ReadOnly:    readOnly,
-			GuestOk:     guestOk,
-			TimeMachine: timeMachine,
-			Enabled:     true,
+			Name:            name,
+			Path:            path,
+			Comment:         comment,
+			Preset:          preset,
+			Browseable:      &browseableVal,
+			AccessBasedEnum: accessBasedEnum,
+			RecycleBin:      recycleBin,
+			VetoFiles:       vetoFiles,
+			SmbEncrypt:      smbEncrypt,
+			HostsAllow:      hostsAllow,
+			HostsDeny:       hostsDeny,
+			ForceUser:       forceUser,
+			CreateMask:      createMask,
+			DirectoryMask:   dirMask,
+			ValidUsers:      users,
+			ReadOnlyUsers:   roUsers,
+			ReadOnly:        readOnly,
+			GuestOk:         guestOk,
+			TimeMachine:     timeMachine,
+			Disabled:        disabled,
+			Enabled:         !disabled,
 		}
 		if err := s.shares.SaveSmb(smb); err != nil {
 			s.setHXTrigger(w, "Error saving SMB share: "+err.Error(), "error")
 		} else {
-			if origName != "" && !strings.EqualFold(origName, name) {
+			if origName != "" && origName != name {
 				_ = s.shares.DeleteSmb(origName)
 			}
 			_ = s.shares.FixSharePermissions(name)
@@ -1402,6 +1515,91 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.handleUIPartialShares(w, r)
+}
+
+func (s *Server) handleUIActionSaveSmbGlobalConfig(w http.ResponseWriter, r *http.Request) {
+	if s.shares == nil {
+		s.setHXTrigger(w, "Shares manager not initialized", "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	_ = r.ParseForm()
+	parseFormBool := func(key string, fallback bool) bool {
+		vals, ok := r.Form[key]
+		if !ok || len(vals) == 0 {
+			return fallback
+		}
+		v := strings.ToLower(strings.TrimSpace(vals[len(vals)-1]))
+		return v == "true" || v == "on" || v == "1" || v == "yes"
+	}
+
+	cur := s.shares.GetSmbGlobalConfig()
+	cfg := shares.SmbGlobalConfig{
+		Workgroup:       r.FormValue("workgroup"),
+		NetbiosName:     r.FormValue("netbios_name"),
+		ServerString:    r.FormValue("server_string"),
+		MinProtocol:     r.FormValue("min_protocol"),
+		Ntlmv1Auth:      parseFormBool("ntlmv1_auth", cur.Ntlmv1Auth),
+		ServerSigning:   r.FormValue("server_signing"),
+		SmbEncryption:   r.FormValue("smb_encryption"),
+		LocalMaster:     parseFormBool("local_master", cur.LocalMaster),
+		EnableWsdd:      parseFormBool("enable_wsdd", cur.EnableWsdd),
+		AppleExtensions: parseFormBool("apple_extensions", cur.AppleExtensions),
+	}
+
+	saved, err := s.shares.SaveSmbGlobalConfig(cfg)
+	if err != nil {
+		s.setHXTrigger(w, "Error saving SMB service settings: "+err.Error(), "error")
+	} else {
+		msg := fmt.Sprintf("SMB Service & Windows Discovery updated (Workgroup: %s, Min Protocol: %s)", saved.Workgroup, saved.MinProtocol)
+		s.recordEvent(msg, "success", "shareUpdate")
+		s.setHXTrigger(w, msg, "success", "shareUpdate")
+	}
+	s.handleUIPartialShares(w, r)
+}
+
+func (s *Server) handleUIActionToggleSmbShare(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		name = strings.TrimSpace(r.FormValue("name"))
+	}
+	if name == "" {
+		s.setHXTrigger(w, "Share name is required", "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	list, err := s.shares.ListSmb()
+	if err != nil {
+		s.setHXTrigger(w, "Failed reading SMB shares: "+err.Error(), "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	var target *shares.SmbShare
+	for _, item := range list {
+		if item != nil && item.Name == name {
+			cp := *item
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		s.setHXTrigger(w, fmt.Sprintf("SMB share '%s' not found", name), "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	target.Disabled = !target.Disabled
+	target.Enabled = !target.Disabled
+	if err := s.shares.SaveSmb(target); err != nil {
+		s.setHXTrigger(w, "Error updating share state: "+err.Error(), "error")
+	} else {
+		stateLabel := "enabled"
+		if target.Disabled {
+			stateLabel = "disabled"
+		}
+		s.setHXTrigger(w, fmt.Sprintf("SMB share '%s' %s", name, stateLabel), "success", "shareUpdate")
+	}
 	s.handleUIPartialShares(w, r)
 }
 

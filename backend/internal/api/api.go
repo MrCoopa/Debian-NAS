@@ -222,6 +222,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/storage/benchmark", s.handleStorageBenchmark)
 
 	// 4. File Shares (SMB & NFS) & Storage Users
+	mux.HandleFunc("GET /api/v1/shares/smb/config", s.handleGetSmbGlobalConfig)
+	mux.HandleFunc("POST /api/v1/shares/smb/config", s.handleSaveSmbGlobalConfig)
 	mux.HandleFunc("GET /api/v1/shares/smb", s.handleListSmb)
 	mux.HandleFunc("POST /api/v1/shares/smb", s.handleSaveSmb)
 	mux.HandleFunc("DELETE /api/v1/shares/smb", s.handleDeleteSmb)
@@ -304,6 +306,8 @@ func (s *Server) Routes() http.Handler {
 		mux.HandleFunc("POST /ui/actions/cloudsync/dryrun", s.handleUIActionDryRunCloudSync)
 		mux.HandleFunc("POST /ui/actions/cloudsync/abort", s.handleUIActionAbortCloudSync)
 
+		mux.HandleFunc("POST /ui/actions/shares/smb/config", s.handleUIActionSaveSmbGlobalConfig)
+		mux.HandleFunc("POST /ui/actions/shares/smb/toggle", s.handleUIActionToggleSmbShare)
 		mux.HandleFunc("POST /ui/actions/shares/save", s.handleUIActionSaveSmb)
 		mux.HandleFunc("POST /ui/actions/shares/smb", s.handleUIActionSaveSmb)
 		mux.HandleFunc("DELETE /ui/actions/shares/smb", s.handleUIActionDeleteSmb)
@@ -1930,6 +1934,33 @@ func (s *Server) handleTriggerSmartTest(w http.ResponseWriter, r *http.Request) 
 
 // ---------------- 4. Shares Handlers (SMB & NFS) ----------------
 
+func (s *Server) handleGetSmbGlobalConfig(w http.ResponseWriter, r *http.Request) {
+	if s.shares == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Shares manager not initialized")
+		return
+	}
+	s.jsonResponse(w, http.StatusOK, s.shares.GetSmbGlobalConfig())
+}
+
+func (s *Server) handleSaveSmbGlobalConfig(w http.ResponseWriter, r *http.Request) {
+	if s.shares == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Shares manager not initialized")
+		return
+	}
+	var req shares.SmbGlobalConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.errorResponse(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	saved, err := s.shares.SaveSmbGlobalConfig(req)
+	if err != nil {
+		s.errorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.recordEvent(fmt.Sprintf("SMB Service updated (Workgroup: %s, MinProtocol: %s)", saved.Workgroup, saved.MinProtocol), "success", "shareUpdate")
+	s.jsonResponse(w, http.StatusOK, saved)
+}
+
 func (s *Server) handleListSmb(w http.ResponseWriter, r *http.Request) {
 	list, err := s.shares.ListSmb()
 	if err != nil {
@@ -1940,18 +1971,29 @@ func (s *Server) handleListSmb(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveSmb(w http.ResponseWriter, r *http.Request) {
-	var req shares.SmbShare
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var payload struct {
+		shares.SmbShare
+		OrigName string `json:"orig_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		s.errorResponse(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
-	req.Enabled = true
+	req := payload.SmbShare
+	req.Enabled = !req.Disabled
+	origName := strings.TrimSpace(payload.OrigName)
+	if origName == "" {
+		origName = strings.TrimSpace(r.URL.Query().Get("orig_name"))
+	}
 	s.ensureSharePathMounted(req.Path)
 	if err := s.shares.SaveSmb(&req); err != nil {
 		s.errorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "saved"})
+	if origName != "" && origName != req.Name {
+		_ = s.shares.DeleteSmb(origName)
+	}
+	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "saved", "name": req.Name})
 }
 
 func (s *Server) handleDeleteSmb(w http.ResponseWriter, r *http.Request) {

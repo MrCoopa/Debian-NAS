@@ -39,14 +39,34 @@ const (
 )
 
 type SmbShare struct {
-	Name        string   `json:"name"`
-	Path        string   `json:"path"`
-	Comment     string   `json:"comment"`
-	ReadOnly    bool     `json:"read_only"`
-	GuestOk     bool     `json:"guest_ok"`
-	TimeMachine bool     `json:"time_machine"` // macOS Time Machine support
-	ValidUsers  []string `json:"valid_users"`
-	Enabled     bool     `json:"enabled"`
+	Name            string   `json:"name"`
+	Path            string   `json:"path"`
+	Comment         string   `json:"comment"`
+	Preset          string   `json:"preset,omitempty"`            // "default", "scanner", "private", "timemachine", "readonly"
+	ReadOnly        bool     `json:"read_only"`
+	GuestOk         bool     `json:"guest_ok"`
+	Browseable      *bool    `json:"browseable,omitempty"`        // nil or true => browseable = yes
+	AccessBasedEnum bool     `json:"access_based_enum,omitempty"` // access based share enum = yes (ABE)
+	TimeMachine     bool     `json:"time_machine"`                // macOS Time Machine support
+	RecycleBin      bool     `json:"recycle_bin,omitempty"`       // vfs_recycle (.recycle/%U)
+	VetoFiles       bool     `json:"veto_files,omitempty"`        // hide ._*, .DS_Store, Thumbs.db
+	SmbEncrypt      string   `json:"smb_encrypt,omitempty"`       // "default", "desired", "required", "off"
+	HostsAllow      string   `json:"hosts_allow,omitempty"`       // IP / CIDR allowlist (e.g. scanner IP)
+	HostsDeny       string   `json:"hosts_deny,omitempty"`        // IP / CIDR denylist
+	ForceUser       string   `json:"force_user,omitempty"`        // optional forced UNIX user
+	CreateMask      string   `json:"create_mask,omitempty"`       // e.g. "0664" or "0660"
+	DirectoryMask   string   `json:"directory_mask,omitempty"`    // e.g. "2775" or "2770"
+	ValidUsers      []string `json:"valid_users"`                 // Read/Write users (or allowed users if ReadOnly)
+	ReadOnlyUsers   []string `json:"read_only_users,omitempty"`   // Additional Read-Only users on a RW share
+	Disabled        bool     `json:"disabled,omitempty"`          // true => available = no
+	Enabled         bool     `json:"enabled"`
+}
+
+func (s *SmbShare) IsBrowseable() bool {
+	if s == nil || s.Browseable == nil {
+		return true
+	}
+	return *s.Browseable
 }
 
 type NfsExport struct {
@@ -70,6 +90,8 @@ type Manager struct {
 	sambaConfDir   string
 	nfsConfFile    string
 	authConfigPath string
+	smbGlobalPath  string
+	smbGlobal      SmbGlobalConfig
 	smbShares      map[string]*SmbShare
 	nfsExports     map[string]*NfsExport
 	users          map[string]StorageUser
@@ -83,6 +105,8 @@ func NewManager(mockMode bool, sambaConfDir, nfsConfFile string) *Manager {
 		sambaConfDir:   sambaConfDir,
 		nfsConfFile:    nfsConfFile,
 		authConfigPath: "/etc/nas/users_auth.json",
+		smbGlobalPath:  "/etc/nas/smb_global.json",
+		smbGlobal:      DefaultSmbGlobalConfig(),
 		smbShares:      make(map[string]*SmbShare),
 		nfsExports:     make(map[string]*NfsExport),
 		users:          make(map[string]StorageUser),
@@ -93,6 +117,7 @@ func NewManager(mockMode bool, sambaConfDir, nfsConfFile string) *Manager {
 	if m.mockMode {
 		m.initMockShares()
 	} else {
+		m.loadSmbGlobalConfigLocked()
 		m.loadUserPasswordsLocked()
 		m.loadLinuxShares()
 		m.loadLinuxUsers()
@@ -521,10 +546,17 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 		return nil
 	}
 
-	share := &SmbShare{Name: name, Enabled: true}
+	share := &SmbShare{Name: name, Preset: "default", Enabled: true}
+	var allValidUsers []string
+	var readListUsers []string
+
 	scanner := bufio.NewScanner(bytes.NewReader(b))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(strings.ToLower(line), "# nas_preset =") {
+			share.Preset = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.ToLower(line), "# nas_preset =")))
+			continue
+		}
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
 			continue
 		}
@@ -539,6 +571,20 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 			share.Path = val
 		case "comment":
 			share.Comment = val
+		case "available":
+			if bVal, ok := parseSmbBool(val); ok {
+				share.Disabled = !bVal
+				share.Enabled = bVal
+			}
+		case "browseable", "browsable":
+			if bVal, ok := parseSmbBool(val); ok {
+				bCopy := bVal
+				share.Browseable = &bCopy
+			}
+		case "access based share enum":
+			if bVal, ok := parseSmbBool(val); ok {
+				share.AccessBasedEnum = bVal
+			}
 		case "read only":
 			if bVal, ok := parseSmbBool(val); ok {
 				share.ReadOnly = bVal
@@ -555,16 +601,60 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 			if bVal, ok := parseSmbBool(val); ok {
 				share.TimeMachine = bVal
 			}
-		case "valid users":
-			raw := strings.Fields(val)
-			var uList []string
-			for _, u := range raw {
-				if u != "@nasusers" && u != "" {
-					uList = append(uList, u)
+		case "vfs objects":
+			for _, obj := range strings.Fields(strings.ToLower(val)) {
+				if obj == "recycle" {
+					share.RecycleBin = true
 				}
 			}
-			share.ValidUsers = uList
+		case "veto files":
+			if val != "" {
+				share.VetoFiles = true
+			}
+		case "smb encrypt":
+			share.SmbEncrypt = strings.ToLower(val)
+		case "hosts allow":
+			share.HostsAllow = val
+		case "hosts deny":
+			share.HostsDeny = val
+		case "force user":
+			if !strings.EqualFold(val, "nobody") {
+				share.ForceUser = val
+			}
+		case "create mask":
+			share.CreateMask = val
+		case "directory mask":
+			share.DirectoryMask = val
+		case "valid users":
+			for _, u := range strings.Fields(val) {
+				if u != "@nasusers" && u != "" {
+					allValidUsers = append(allValidUsers, u)
+				}
+			}
+		case "read list":
+			for _, u := range strings.Fields(val) {
+				if u != "@nasusers" && u != "" {
+					readListUsers = append(readListUsers, u)
+				}
+			}
 		}
+	}
+
+	if len(readListUsers) > 0 && !share.ReadOnly {
+		roMap := make(map[string]bool, len(readListUsers))
+		for _, u := range readListUsers {
+			roMap[strings.ToLower(u)] = true
+		}
+		share.ReadOnlyUsers = readListUsers
+		var rwOnly []string
+		for _, u := range allValidUsers {
+			if !roMap[strings.ToLower(u)] {
+				rwOnly = append(rwOnly, u)
+			}
+		}
+		share.ValidUsers = rwOnly
+	} else {
+		share.ValidUsers = allValidUsers
 	}
 	return share
 }
@@ -599,11 +689,19 @@ func (m *Manager) ListNfs() ([]*NfsExport, error) {
 
 func isManagedSmbGlobalLine(lower string) bool {
 	for _, prefix := range []string{
+		"workgroup",
+		"netbios name",
+		"server string",
+		"server role",
 		"map to guest",
 		"usershare allow guests",
 		"browseable",
 		"server min protocol",
 		"client min protocol",
+		"server signing",
+		"server smb encrypt",
+		"local master",
+		"preferred master",
 		"socket options",
 		"deadtime",
 		"keepalive",
@@ -628,10 +726,14 @@ func isManagedSmbGlobalLine(lower string) bool {
 	return false
 }
 
-// normalizeMainSmbConf keeps all [global] settings inside [global] and places the
+func normalizeMainSmbConf(content string) string {
+	return normalizeMainSmbConfWithConfig(content, DefaultSmbGlobalConfig())
+}
+
+// normalizeMainSmbConfWithConfig keeps all [global] settings inside [global] and places the
 // nas-shares.conf include immediately after the [global] section (before any
 // subsequent [homes]/[printers] sections) so [global] parameters never bleed into shares.
-func normalizeMainSmbConf(content string) string {
+func normalizeMainSmbConfWithConfig(content string, cfg SmbGlobalConfig) string {
 	rawLines := strings.Split(content, "\n")
 	var cleanLines []string
 	inGlobal := false
@@ -662,34 +764,11 @@ func normalizeMainSmbConf(content string) string {
 		}
 	}
 	if globalIdx == -1 {
-		cleanLines = append([]string{
-			"[global]",
-			"   workgroup = WORKGROUP",
-			"   server role = standalone server",
-		}, cleanLines...)
+		cleanLines = append([]string{"[global]"}, cleanLines...)
 		globalIdx = 0
 	}
 
-	globalOpts := []string{
-		"   map to guest = Bad User",
-		"   usershare allow guests = yes",
-		"   server min protocol = SMB2",
-		"   ntlm auth = ntlmv2-only",
-		"   fruit:aapl = yes",
-		"   socket options = TCP_NODELAY IPTOS_LOWDELAY",
-		"   deadtime = 15",
-		"   keepalive = 30",
-		"   max open files = 65535",
-		"   aio read size = 1",
-		"   aio write size = 1",
-		"   use sendfile = yes",
-		"   getwd cache = yes",
-		"   load printers = no",
-		"   printing = bsd",
-		"   printcap name = /dev/null",
-		"   disable spoolss = yes",
-		"   show add printer wizard = no",
-	}
+	globalOpts := buildManagedGlobalOpts(cfg)
 
 	nextSectionIdx := len(cleanLines)
 	for i := globalIdx + 1; i < len(cleanLines); i++ {
@@ -755,7 +834,7 @@ func (m *Manager) syncSambaMasterConfig() error {
 
 	smbConfPath := "/etc/samba/smb.conf"
 	if data, err := os.ReadFile(smbConfPath); err == nil {
-		updated := normalizeMainSmbConf(string(data))
+		updated := normalizeMainSmbConfWithConfig(string(data), m.smbGlobal)
 		if updated != string(data) {
 			tmpSmb := smbConfPath + ".tmp"
 			if err := os.WriteFile(tmpSmb, []byte(updated), 0644); err == nil {
@@ -878,24 +957,33 @@ func (m *Manager) applySmbDirPermissions(s *SmbShare, recursive bool) error {
 		_, _ = m.execCmd(5*time.Second, "chmod", "0755", s.Path)
 		return nil
 	}
-	_, _ = m.execCmd(5*time.Second, "chmod", "2775", s.Path)
+	dirMask := s.DirectoryMask
+	if dirMask == "" {
+		dirMask = "2775"
+	}
+	_, _ = m.execCmd(5*time.Second, "chmod", dirMask, s.Path)
 	if !recursive {
 		return nil
 	}
 
+	isPrivateMask := strings.HasSuffix(dirMask, "0")
 	// Repair existing subfolders/files so imported pools or root-created subdirs become writable for @nasusers.
 	// Serialize recursive permission repairs via m.permMu so concurrent share edits never race on the same directory tree.
 	done := make(chan struct{})
-	go func(targetPath string) {
+	go func(targetPath string, stripOther bool) {
 		defer close(done)
 		m.permMu.Lock()
 		defer m.permMu.Unlock()
 		pgDirs := m.detectPostgresDirs(targetPath)
 		_, _ = m.execCmd(60*time.Second, "chgrp", "-R", "nasusers", targetPath)
-		_, _ = m.execCmd(60*time.Second, "chmod", "-R", "g+rwX", targetPath)
+		if stripOther {
+			_, _ = m.execCmd(60*time.Second, "chmod", "-R", "g+rwX,o-rwx", targetPath)
+		} else {
+			_, _ = m.execCmd(60*time.Second, "chmod", "-R", "g+rwX", targetPath)
+		}
 		_, _ = m.execCmd(60*time.Second, "find", targetPath, "-type", "d", "-exec", "chmod", "g+s", "{}", "+")
 		m.restorePostgresDirs(pgDirs)
-	}(s.Path)
+	}(s.Path, isPrivateMask)
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
@@ -946,14 +1034,11 @@ func (m *Manager) SaveSmb(s *SmbShare) error {
 	if err := validate.ShareComment(s.Comment); err != nil {
 		return fmt.Errorf("invalid share comment: %w", err)
 	}
-	for _, u := range s.ValidUsers {
-		if err := validate.Username(u); err != nil {
-			return fmt.Errorf("invalid user in valid_users: %w", err)
-		}
+	if err := normalizeSmbShareOptions(s); err != nil {
+		return err
 	}
 
 	s.Path = filepath.ToSlash(filepath.Clean(s.Path))
-	s.Enabled = true
 	m.smbShares[s.Name] = s
 
 	if m.mockMode {
@@ -968,6 +1053,12 @@ func (m *Manager) SaveSmb(s *SmbShare) error {
 	_, _ = m.execCmd(5*time.Second, "groupadd", "-f", "nasusers")
 	for _, u := range s.ValidUsers {
 		_, _ = m.execCmd(5*time.Second, "usermod", "-aG", "nasusers", u)
+	}
+	for _, u := range s.ReadOnlyUsers {
+		_, _ = m.execCmd(5*time.Second, "usermod", "-aG", "nasusers", u)
+	}
+	if s.ForceUser != "" && s.ForceUser != "nobody" {
+		_, _ = m.execCmd(5*time.Second, "usermod", "-aG", "nasusers", s.ForceUser)
 	}
 
 	if err := m.applySmbDirPermissions(s, true); err != nil {
@@ -1029,22 +1120,57 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	if s.GuestOk {
 		guestOk = "yes"
 	}
+	browseable := "yes"
+	if !s.IsBrowseable() {
+		browseable = "no"
+	}
+	createMask := strings.TrimSpace(s.CreateMask)
+	if createMask == "" {
+		if s.Preset == "private" {
+			createMask = "0660"
+		} else {
+			createMask = "0664"
+		}
+	}
+	dirMask := strings.TrimSpace(s.DirectoryMask)
+	if dirMask == "" {
+		if s.Preset == "private" {
+			dirMask = "2770"
+		} else {
+			dirMask = "2775"
+		}
+	}
+	forceDirMode := dirMask
+	if len(forceDirMode) == 4 && forceDirMode[0] == '2' {
+		forceDirMode = "0" + forceDirMode[1:]
+	}
+
+	preset := strings.ToLower(strings.TrimSpace(s.Preset))
+	if preset == "" {
+		preset = "default"
+	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("# Managed by Debian NAS\n[%s]\n", s.Name))
+	sb.WriteString(fmt.Sprintf("# Managed by Debian NAS\n# nas_preset = %s\n[%s]\n", preset, s.Name))
 	sb.WriteString(fmt.Sprintf("   path = %s\n", s.Path))
 	if s.Comment != "" {
 		sb.WriteString(fmt.Sprintf("   comment = %s\n", s.Comment))
+	}
+	if s.Disabled {
+		sb.WriteString("   available = no\n")
 	}
 	sb.WriteString(fmt.Sprintf("   read only = %s\n", readOnly))
 	sb.WriteString(fmt.Sprintf("   writable = %s\n", writable))
 	sb.WriteString(fmt.Sprintf("   guest ok = %s\n", guestOk))
 	sb.WriteString(fmt.Sprintf("   public = %s\n", guestOk))
-	sb.WriteString("   browseable = yes\n")
-	sb.WriteString("   create mask = 0664\n")
-	sb.WriteString("   directory mask = 2775\n")
-	sb.WriteString("   force create mode = 0664\n")
-	sb.WriteString("   force directory mode = 0775\n")
+	sb.WriteString(fmt.Sprintf("   browseable = %s\n", browseable))
+	if s.AccessBasedEnum {
+		sb.WriteString("   access based share enum = yes\n")
+	}
+	sb.WriteString(fmt.Sprintf("   create mask = %s\n", createMask))
+	sb.WriteString(fmt.Sprintf("   directory mask = %s\n", dirMask))
+	sb.WriteString(fmt.Sprintf("   force create mode = %s\n", createMask))
+	sb.WriteString(fmt.Sprintf("   force directory mode = %s\n", forceDirMode))
 	sb.WriteString("   change notify = yes\n")
 	sb.WriteString("   kernel change notify = yes\n")
 	sb.WriteString("   ea support = yes\n")
@@ -1054,19 +1180,61 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   map system = no\n")
 	sb.WriteString("   map readonly = no\n")
 	sb.WriteString("   strict locking = no\n")
-	sb.WriteString("   oplocks = yes\n")
-	sb.WriteString("   level2 oplocks = yes\n")
+	if preset == "scanner" {
+		// Embedded MFP/scanner SMB clients frequently stall or corrupt multi-page PDF assembly if oplocks are active.
+		sb.WriteString("   oplocks = no\n")
+		sb.WriteString("   level2 oplocks = no\n")
+	} else {
+		sb.WriteString("   oplocks = yes\n")
+		sb.WriteString("   level2 oplocks = yes\n")
+	}
 	sb.WriteString("   kernel oplocks = no\n")
+
+	switch strings.ToLower(strings.TrimSpace(s.SmbEncrypt)) {
+	case "desired":
+		sb.WriteString("   smb encrypt = desired\n")
+	case "required":
+		sb.WriteString("   smb encrypt = required\n")
+	case "off":
+		sb.WriteString("   smb encrypt = off\n")
+	}
+	if strings.TrimSpace(s.HostsAllow) != "" {
+		sb.WriteString(fmt.Sprintf("   hosts allow = %s\n", strings.TrimSpace(s.HostsAllow)))
+	}
+	if strings.TrimSpace(s.HostsDeny) != "" {
+		sb.WriteString(fmt.Sprintf("   hosts deny = %s\n", strings.TrimSpace(s.HostsDeny)))
+	}
+	if s.VetoFiles {
+		sb.WriteString("   veto files = /._*/.DS_Store/Thumbs.db/desktop.ini/\n")
+		sb.WriteString("   delete veto files = yes\n")
+	}
+
 	if s.GuestOk {
-		sb.WriteString("   force user = nobody\n")
+		forceUsr := "nobody"
+		if strings.TrimSpace(s.ForceUser) != "" {
+			forceUsr = strings.TrimSpace(s.ForceUser)
+		}
+		sb.WriteString(fmt.Sprintf("   force user = %s\n", forceUsr))
 		sb.WriteString("   force group = nasusers\n")
 	} else {
+		if strings.TrimSpace(s.ForceUser) != "" {
+			sb.WriteString(fmt.Sprintf("   force user = %s\n", strings.TrimSpace(s.ForceUser)))
+		}
 		sb.WriteString("   force group = nasusers\n")
-		if len(s.ValidUsers) > 0 {
-			usersStr := strings.Join(s.ValidUsers, " ")
-			sb.WriteString(fmt.Sprintf("   valid users = %s\n", usersStr))
+		var allUsers []string
+		allUsers = append(allUsers, s.ValidUsers...)
+		for _, roU := range s.ReadOnlyUsers {
+			allUsers = append(allUsers, roU)
+		}
+		if len(allUsers) > 0 {
+			sb.WriteString(fmt.Sprintf("   valid users = %s\n", strings.Join(allUsers, " ")))
 			if !s.ReadOnly {
-				sb.WriteString(fmt.Sprintf("   write list = %s\n", usersStr))
+				if len(s.ValidUsers) > 0 {
+					sb.WriteString(fmt.Sprintf("   write list = %s\n", strings.Join(s.ValidUsers, " ")))
+				}
+				if len(s.ReadOnlyUsers) > 0 {
+					sb.WriteString(fmt.Sprintf("   read list = %s\n", strings.Join(s.ReadOnlyUsers, " ")))
+				}
 			}
 		} else {
 			sb.WriteString("   valid users = @nasusers\n")
@@ -1076,11 +1244,27 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 		}
 	}
 
+	var vfsObjs []string
 	if s.TimeMachine {
-		sb.WriteString("   vfs objects = catia fruit streams_xattr\n")
+		vfsObjs = append(vfsObjs, "catia", "fruit", "streams_xattr")
+	}
+	if s.RecycleBin {
+		vfsObjs = append(vfsObjs, "recycle")
+	}
+	if len(vfsObjs) > 0 {
+		sb.WriteString(fmt.Sprintf("   vfs objects = %s\n", strings.Join(vfsObjs, " ")))
+	}
+	if s.TimeMachine {
 		sb.WriteString("   fruit:time machine = yes\n")
 		sb.WriteString("   fruit:metadata = stream\n")
 		sb.WriteString("   fruit:nfs_aces = no\n")
+	}
+	if s.RecycleBin {
+		sb.WriteString("   recycle:repository = .recycle/%U\n")
+		sb.WriteString("   recycle:keeptree = yes\n")
+		sb.WriteString("   recycle:versions = yes\n")
+		sb.WriteString("   recycle:touch = yes\n")
+		sb.WriteString("   recycle:exclude = *.tmp,*.temp,~$*,*.~lock*\n")
 	}
 
 	return sb.String()
@@ -1807,24 +1991,38 @@ func (m *Manager) FixNfsPermissions(path string) error {
 func (m *Manager) removeUserFromAllSharesLocked(username string) {
 	modifiedAny := false
 	for _, s := range m.smbShares {
-		if s == nil || len(s.ValidUsers) == 0 {
+		if s == nil {
 			continue
 		}
-		var kept []string
+		hadExplicitUsers := len(s.ValidUsers) > 0 || len(s.ReadOnlyUsers) > 0
 		removed := false
+		var keptRW []string
 		for _, u := range s.ValidUsers {
 			if strings.EqualFold(strings.TrimSpace(u), username) {
 				removed = true
 			} else {
-				kept = append(kept, u)
+				keptRW = append(keptRW, u)
 			}
 		}
-		if removed {
-			if !s.GuestOk && len(kept) == 0 {
-				// Keep private share restricted (root-only) instead of widening to @nasusers!
-				kept = []string{"root"}
+		var keptRO []string
+		for _, u := range s.ReadOnlyUsers {
+			if strings.EqualFold(strings.TrimSpace(u), username) {
+				removed = true
+			} else {
+				keptRO = append(keptRO, u)
 			}
-			s.ValidUsers = kept
+		}
+		if strings.EqualFold(strings.TrimSpace(s.ForceUser), username) {
+			s.ForceUser = ""
+			removed = true
+		}
+		if removed {
+			if hadExplicitUsers && !s.GuestOk && len(keptRW) == 0 && len(keptRO) == 0 {
+				// Keep private share restricted (root-only) instead of widening to @nasusers!
+				keptRW = []string{"root"}
+			}
+			s.ValidUsers = keptRW
+			s.ReadOnlyUsers = keptRO
 			modifiedAny = true
 			if !m.mockMode && m.sambaConfDir != "" {
 				confPath := filepath.Join(m.sambaConfDir, fmt.Sprintf("%s.conf", s.Name))

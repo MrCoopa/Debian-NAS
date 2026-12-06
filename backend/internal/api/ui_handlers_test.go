@@ -1890,6 +1890,100 @@ func TestUI_TestNotificationDoesNotOverwriteSavedConfig(t *testing.T) {
 	}
 }
 
+func TestUI_EnterpriseSmbServiceAndShareLifecycle(t *testing.T) {
+	srv := createTestServer(t)
+	handler := srv.Routes()
+
+	// 1. Update global SMB Service & Windows Discovery config via UI action
+	cfgForm := url.Values{
+		"workgroup":        {"buero-lan"},
+		"netbios_name":     {"nas-main"},
+		"server_string":    {"Office ZFS NAS"},
+		"min_protocol":     {"SMB2"},
+		"ntlmv1_auth":      {"false", "true"},
+		"server_signing":   {"default"},
+		"smb_encryption":   {"desired"},
+		"enable_wsdd":      {"false", "true"},
+		"local_master":     {"false", "true"},
+		"apple_extensions": {"false", "true"},
+	}
+	cfgReq := httptest.NewRequest("POST", "/ui/actions/shares/smb/config", strings.NewReader(cfgForm.Encode()))
+	cfgReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	cfgRR := httptest.NewRecorder()
+	handler.ServeHTTP(cfgRR, cfgReq)
+	if cfgRR.Code != http.StatusOK || !strings.Contains(cfgRR.Body.String(), "Workgroup: BUERO-LAN") || !strings.Contains(cfgRR.Body.String(), "Scanner Auth (NTLMv1)") {
+		t.Fatalf("POST /ui/actions/shares/smb/config failed: status=%d body=%s", cfgRR.Code, cfgRR.Body.String())
+	}
+
+	// Verify JSON API reflects updated global SMB config
+	apiCfgReq := httptest.NewRequest("GET", "/api/v1/shares/smb/config", nil)
+	apiCfgRR := httptest.NewRecorder()
+	handler.ServeHTTP(apiCfgRR, apiCfgReq)
+	if apiCfgRR.Code != http.StatusOK || !strings.Contains(apiCfgRR.Body.String(), `"workgroup":"BUERO-LAN"`) || !strings.Contains(apiCfgRR.Body.String(), `"ntlmv1_auth":true`) {
+		t.Fatalf("GET /api/v1/shares/smb/config mismatch: %d %s", apiCfgRR.Code, apiCfgRR.Body.String())
+	}
+
+	// 2. Create Scanner SMB share with RW + RO users, ForceUser, RecycleBin, ABE, and HostsAllow
+	_ = srv.shares.CreateUser("scanner", "ScanPass123!", "user")
+	shareForm := url.Values{
+		"proto":             {"smb"},
+		"preset":            {"scanner"},
+		"name":              {"PrinterScans"},
+		"path":              {"/mnt/DATA/Scans"},
+		"comment":           {"Kyocera Scan Folder"},
+		"access":            {"restricted"},
+		"valid_users":       {"scanner", "niklas"},
+		"read_only_users":   {"milena"},
+		"force_user":        {"niklas"},
+		"perm_mode":         {"0660:2770"},
+		"smb_encrypt":       {"off"},
+		"hosts_allow":       {"192.168.2.50, 192.168.2.0/24"},
+		"recycle_bin":       {"false", "true"},
+		"access_based_enum": {"false", "true"},
+		"veto_files":        {"false", "true"},
+		"browseable":        {"false"},
+		"enabled":           {"true"},
+	}
+	saveReq := httptest.NewRequest("POST", "/ui/actions/shares/save", strings.NewReader(shareForm.Encode()))
+	saveReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	saveRR := httptest.NewRecorder()
+	handler.ServeHTTP(saveRR, saveReq)
+	body := saveRR.Body.String()
+	for _, want := range []string{"PrinterScans", `\\NAS-MAIN\PrinterScans`, "🖨️ Scanner", "♻️ Recycle", "🛡️ ABE", "🙈 Hidden", "🌐 IP Filter", "milena (RO)", "owner: niklas"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected %q in rendered shares_list.html, got:\n%s", want, body)
+		}
+	}
+
+	// 3. Toggle SMB share Disabled / Enabled and rename share via orig_name
+	togReq := httptest.NewRequest("POST", "/ui/actions/shares/smb/toggle?name=PrinterScans", nil)
+	togRR := httptest.NewRecorder()
+	handler.ServeHTTP(togRR, togReq)
+	if togRR.Code != http.StatusOK || !strings.Contains(togRR.Body.String(), ">Disabled<") {
+		t.Fatalf("expected Disabled badge after toggle, got status=%d", togRR.Code)
+	}
+
+	shareForm.Set("orig_name", "PrinterScans")
+	shareForm.Set("name", "OfficeScans")
+	renReq := httptest.NewRequest("POST", "/ui/actions/shares/save", strings.NewReader(shareForm.Encode()))
+	renReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	renRR := httptest.NewRecorder()
+	handler.ServeHTTP(renRR, renReq)
+	if strings.Contains(renRR.Body.String(), `data-name="PrinterScans"`) || !strings.Contains(renRR.Body.String(), `data-name="OfficeScans"`) {
+		t.Fatalf("expected share rename PrinterScans -> OfficeScans")
+	}
+
+	// 4. Verify Dashboard 4-column quick switch via JSON API
+	colReq := httptest.NewRequest("POST", "/api/v1/system/dashboard-layout", strings.NewReader(`{"column_count_only":4}`))
+	colReq.Header.Set("Content-Type", "application/json")
+	colRR := httptest.NewRecorder()
+	handler.ServeHTTP(colRR, colReq)
+	if colRR.Code != http.StatusOK || !strings.Contains(colRR.Body.String(), `"column_count":4`) {
+		t.Fatalf("expected column_count=4, got %d %s", colRR.Code, colRR.Body.String())
+	}
+}
+
+
 
 
 

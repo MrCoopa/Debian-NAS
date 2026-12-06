@@ -1,12 +1,23 @@
 {{if eq (len .Users) 0}}
-  <span class="text-dim" style="font-size: 0.75rem;">No storage users configured. Create a user first.</span>
+  <span class="text-dim" style="font-size: 0.75rem;">No storage users configured. Create a user in the Users tab first.</span>
 {{else}}
   {{range $u := .Users}}
-    <label style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem; font-size: 0.78rem; cursor: pointer;">
-      <input type="checkbox" name="valid_users" value="{{$u.Username}}" x-model="shareForm.users">
-      <strong class="font-mono text-blue">👤 {{$u.Username}}</strong>
-      <span class="text-dim">(nasusers)</span>
-    </label>
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.28rem 0.45rem; background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 4px; font-size: 0.76rem;">
+      <strong class="font-mono text-blue" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">👤 {{$u.Username}}</strong>
+      <div style="display: flex; align-items: center; gap: 0.45rem; flex-shrink: 0;">
+        <label style="display: inline-flex; align-items: center; gap: 0.25rem; cursor: pointer; margin: 0; color: #6ee7b7;" title="Read / Write access">
+          <input type="checkbox" name="valid_users" value="{{$u.Username}}" x-model="shareForm.users"
+            @change="if ($el.checked) { shareForm.ro_users = (shareForm.ro_users || []).filter(x => x !== '{{$u.Username}}'); }"
+            style="width: auto; margin: 0;">
+          <span x-text="shareForm.access === 'readonly' ? 'Allow' : 'RW'">RW</span>
+        </label>
+        <label x-show="shareForm.access !== 'readonly'" style="display: inline-flex; align-items: center; gap: 0.25rem; cursor: pointer; margin: 0; color: #fcd34d;" title="Read-Only access on this share">
+          <input type="checkbox" name="read_only_users" value="{{$u.Username}}" x-model="shareForm.ro_users"
+            @change="if ($el.checked) { shareForm.users = (shareForm.users || []).filter(x => x !== '{{$u.Username}}'); }"
+            style="width: auto; margin: 0;">
+          <span>RO</span>
+        </label>
+      </div>
+    </div>
   {{end}}
 {{end}}
-

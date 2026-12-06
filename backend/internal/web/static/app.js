@@ -108,10 +108,12 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
   window.nasDefaultDashLayout = function () {
     return {
       mode: "columns",
+      column_count: 3,
       columns: [
         ["cpu_chart", "cpu_gauge", "filesystems"],
         ["load_avg", "memory", "services", "system_time", "updates"],
-        ["uptime", "network", "smart"]
+        ["uptime", "network", "smart"],
+        []
       ],
       sections: [
         { id: "sec-perf",    title: "System & Performance",  color: "blue",    columns: 3, tiles: ["cpu_chart", "cpu_gauge", "load_avg", "memory"] },
@@ -137,9 +139,16 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
         return window.nasDefaultDashLayout();
       }
       var def = window.nasDefaultDashLayout();
+      var cols = Array.isArray(parsed.columns) ? parsed.columns.slice(0, 4) : def.columns;
+      while (cols.length < 4) {
+        cols.push([]);
+      }
+      var cc = Number(parsed.column_count) || 3;
+      if (cc < 1 || cc > 4) cc = 3;
       return {
         mode: parsed.mode === "sections" ? "sections" : "columns",
-        columns: Array.isArray(parsed.columns) && parsed.columns.length === 3 ? parsed.columns : def.columns,
+        column_count: cc,
+        columns: cols,
         sections: Array.isArray(parsed.sections) && parsed.sections.length > 0 ? parsed.sections : def.sections,
         hidden: Array.isArray(parsed.hidden) ? parsed.hidden : []
       };

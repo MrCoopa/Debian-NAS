@@ -87,6 +87,34 @@
             this.dashSaving = false;
           }
         },
+        dashSetEditColCount(n) {
+          const cnt = Math.max(1, Math.min(4, Number(n) || 3));
+          this.dashLayout.column_count = cnt;
+          for (let i = cnt; i < this.dashLayout.columns.length; i++) {
+            if (this.dashLayout.columns[i] && this.dashLayout.columns[i].length > 0) {
+              this.dashLayout.columns[cnt - 1].push(...this.dashLayout.columns[i]);
+              this.dashLayout.columns[i] = [];
+            }
+          }
+        },
+        async dashSwitchColsQuick(n) {
+          const cnt = Math.max(1, Math.min(4, Number(n) || 3));
+          if (this.dashEditMode) {
+            this.dashSetEditColCount(cnt);
+            return;
+          }
+          if (this.dashSaving || this.dashLayout.column_count === cnt) return;
+          this.dashSaving = true;
+          try {
+            const saved = await window.nasSaveDashLayoutAPI({ column_count_only: cnt });
+            this.dashLayout = window.nasParseDashLayout(saved);
+            if (window.nasRefreshTab) window.nasRefreshTab('dashboard');
+          } catch (e) {
+            this.showToast('Spaltenanzahl konnte nicht gespeichert werden.', 'error');
+          } finally {
+            this.dashSaving = false;
+          }
+        },
         async dashSaveLayout() {
           if (this.dashSaving) return;
           this.dashSaving = true;
@@ -127,7 +155,8 @@
           window.nasDashMoveTileInList(this.dashLayout.columns[colIdx], tileId, delta);
         },
         dashShiftCol(fromCol, toCol, tileId) {
-          if (toCol < 0 || toCol > 2) return;
+          const maxCol = (this.dashLayout.column_count || 3) - 1;
+          if (toCol < 0 || toCol > maxCol) return;
           window.nasDashRelocateTile(this.dashLayout.columns, toCol, tileId, '');
         },
         dashDropOnSection(secIdx, beforeTileId) {
@@ -183,8 +212,67 @@
         openShareModal: false,
         isEditingShare: false,
         shareCustomPathMode: false,
+        showSmbAdvanced: false,
+        smbGlobalOpen: false,
         shareFormError: '',
-        shareForm: { name: '', origName: '', path: '', origPath: '', comment: '', time_machine: false, proto: 'smb', access: 'restricted', allowed_clients: '*', users: [] },
+        shareForm: {
+          name: '', origName: '', path: '', origPath: '', comment: '',
+          preset: 'default', time_machine: false, proto: 'smb', access: 'restricted',
+          allowed_clients: '*', users: [], ro_users: [],
+          browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false,
+          smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
+          perm_mode: '0664:2775', enabled: true
+        },
+        applySmbGlobalScannerPreset(btnEl) {
+          const form = btnEl && btnEl.closest ? btnEl.closest('form') : null;
+          if (!form || !form.elements) return;
+          if (form.elements['min_protocol']) form.elements['min_protocol'].value = 'SMB2';
+          if (form.elements['server_signing']) form.elements['server_signing'].value = 'default';
+          if (form.elements['smb_encryption']) form.elements['smb_encryption'].value = 'default';
+          const checkByName = (fieldName, val) => {
+            const list = form.querySelectorAll('input[type=checkbox]');
+            list.forEach(cb => {
+              if (cb.dataset && cb.dataset.boolFor === fieldName) {
+                cb.checked = val;
+                cb.dispatchEvent(new Event('change'));
+              }
+            });
+          };
+          checkByName('ntlmv1_auth', true);
+          checkByName('enable_wsdd', true);
+          checkByName('local_master', true);
+          this.showToast('Scanner/MFP-Preset geladen (SMB2 + NTLMv1 + WSDD) – klicke Save Settings zum Speichern.', 'info');
+        },
+        applySmbSharePreset(preset) {
+          this.shareForm.preset = preset || 'default';
+          if (preset === 'scanner') {
+            this.shareForm.access = 'restricted';
+            this.shareForm.time_machine = false;
+            this.shareForm.smb_encrypt = 'off';
+            this.shareForm.perm_mode = '0664:2775';
+            this.shareForm.veto_files = true;
+            this.showSmbAdvanced = true;
+          } else if (preset === 'private') {
+            this.shareForm.access = 'restricted';
+            this.shareForm.perm_mode = '0660:2770';
+            this.shareForm.access_based_enum = true;
+            this.shareForm.veto_files = true;
+            this.showSmbAdvanced = true;
+          } else if (preset === 'timemachine') {
+            this.shareForm.access = 'restricted';
+            this.shareForm.time_machine = true;
+            this.shareForm.perm_mode = '0660:2770';
+            this.shareForm.smb_encrypt = 'default';
+          } else if (preset === 'readonly') {
+            this.shareForm.access = 'readonly';
+            this.shareForm.perm_mode = '0644:0755';
+          } else {
+            if (this.shareForm.access === 'readonly') this.shareForm.access = 'restricted';
+            this.shareForm.perm_mode = '0664:2775';
+            this.shareForm.smb_encrypt = 'default';
+            this.shareForm.access_based_enum = false;
+          }
+        },
         setTab(tab) {
           this.currentTab = tab;
           window.currentTab = tab;
@@ -528,21 +616,33 @@
         openCreateShare(name, path, proto) {
           this.isEditingShare = false;
           this.shareFormError = '';
+          this.showSmbAdvanced = false;
           const targetPath = path || '';
-          this.shareForm = { name: name || '', origName: '', path: targetPath, origPath: '', comment: '', time_machine: false, proto: proto || 'smb', access: 'restricted', allowed_clients: '*', users: [] };
+          this.shareForm = {
+            name: name || '', origName: '', path: targetPath, origPath: '', comment: '',
+            preset: 'default', time_machine: false, proto: proto || 'smb', access: 'restricted',
+            allowed_clients: '*', users: [], ro_users: [],
+            browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false,
+            smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
+            perm_mode: '0664:2775', enabled: true
+          };
           this.openShareModal = true;
           this.triggerHtmxRefresh('refreshShareDatasets');
           this.triggerHtmxRefresh('refreshShareUsers');
           this.$nextTick(() => {
-            const cbs = document.querySelectorAll('#share-modal-users input[name=valid_users]');
+            const cbs = document.querySelectorAll('#share-modal-users input[type=checkbox]');
             cbs.forEach(cb => { cb.checked = false; });
             this.shareCustomPathMode = window.nasSyncSharePathMode ? window.nasSyncSharePathMode(targetPath) : false;
           });
         },
-        openEditSmbShare(name, path, readOnly, guestOk, usersStr, comment, timeMachine) {
+        openEditSmbShare(name, path, readOnly, guestOk, usersStr, comment, timeMachine, ds) {
           let u = [];
           if (usersStr) {
             u = usersStr.split(',').map(s => s.trim()).filter(Boolean);
+          }
+          let roU = [];
+          if (ds && ds.roUsers) {
+            roU = ds.roUsers.split(',').map(s => s.trim()).filter(Boolean);
           }
           let access = 'restricted';
           if (guestOk) {
@@ -550,41 +650,91 @@
           } else if (readOnly) {
             access = 'readonly';
           }
+          const cMask = (ds && ds.createMask) ? ds.createMask : '0664';
+          const dMask = (ds && ds.dirMask) ? ds.dirMask : '2775';
+          let permMode = cMask + ':' + dMask;
+          if (!['0664:2775', '0660:2770', '0666:2777', '0644:0755'].includes(permMode)) {
+            permMode = '0664:2775';
+          }
+          const preset = (ds && ds.preset) ? ds.preset : (timeMachine ? 'timemachine' : (readOnly ? 'readonly' : 'default'));
+          const browseable = !(ds && ds.browseable === 'false');
+          const abe = Boolean(ds && ds.abe === 'true');
+          const recycle = Boolean(ds && ds.recycle === 'true');
+          const veto = Boolean(ds && ds.veto === 'true');
+          const smbEncrypt = (ds && ds.encrypt) ? ds.encrypt : 'default';
+          const hostsAllow = (ds && ds.hostsAllow) ? ds.hostsAllow : '';
+          const hostsDeny = (ds && ds.hostsDeny) ? ds.hostsDeny : '';
+          const forceUser = (ds && ds.forceUser) ? ds.forceUser : '';
+          const enabled = !(ds && ds.disabled === 'true');
+
           this.isEditingShare = true;
           this.shareFormError = '';
+          this.showSmbAdvanced = Boolean(
+            preset === 'scanner' || preset === 'private' || !browseable || abe || recycle || veto ||
+            (smbEncrypt && smbEncrypt !== 'default') || hostsAllow || hostsDeny || forceUser || !enabled || permMode !== '0664:2775'
+          );
           this.shareForm = {
             name: name || '',
             origName: name || '',
             path: path || '',
             origPath: path || '',
             comment: comment || '',
+            preset: preset,
             time_machine: Boolean(timeMachine),
             proto: 'smb',
             access: access,
             allowed_clients: '*',
-            users: u
+            users: u,
+            ro_users: roU,
+            browseable: browseable,
+            access_based_enum: abe,
+            recycle_bin: recycle,
+            veto_files: veto,
+            smb_encrypt: smbEncrypt,
+            hosts_allow: hostsAllow,
+            hosts_deny: hostsDeny,
+            force_user: forceUser,
+            perm_mode: permMode,
+            enabled: enabled
           };
           this.openShareModal = true;
           this.triggerHtmxRefresh('refreshShareDatasets');
           this.triggerHtmxRefresh('refreshShareUsers');
           this.$nextTick(() => {
-            const cbs = document.querySelectorAll('#share-modal-users input[name=valid_users]');
-            cbs.forEach(cb => { cb.checked = u.includes(cb.value); });
+            const rwCbs = document.querySelectorAll('#share-modal-users input[name=valid_users]');
+            rwCbs.forEach(cb => { cb.checked = u.includes(cb.value); });
+            const roCbs = document.querySelectorAll('#share-modal-users input[name=read_only_users]');
+            roCbs.forEach(cb => { cb.checked = roU.includes(cb.value); });
             this.shareCustomPathMode = window.nasSyncSharePathMode ? window.nasSyncSharePathMode(path) : false;
           });
         },
         openEditNfsShare(path, readOnly, allowedClients) {
           this.isEditingShare = true;
           this.shareFormError = '';
+          this.showSmbAdvanced = false;
           this.shareForm = {
             name: path || '',
             origName: path || '',
             path: path || '',
             origPath: path || '',
+            comment: '',
+            preset: 'default',
+            time_machine: false,
             proto: 'nfs',
             access: readOnly ? 'readonly' : 'restricted',
             allowed_clients: allowedClients || '*',
-            users: []
+            users: [],
+            ro_users: [],
+            browseable: true,
+            access_based_enum: false,
+            recycle_bin: false,
+            veto_files: false,
+            smb_encrypt: 'default',
+            hosts_allow: '',
+            hosts_deny: '',
+            force_user: '',
+            perm_mode: '0664:2775',
+            enabled: true
           };
           this.openShareModal = true;
           this.triggerHtmxRefresh('refreshShareDatasets');
@@ -906,13 +1056,21 @@
                 <button type="button" class="dash-mode-btn" :class="{ 'active': dashLayout.mode === 'columns' }"
                         @click="dashEditMode ? (dashLayout.mode = 'columns') : dashSwitchModeQuick('columns')">
                   <span>&#9776;</span>
-                  <span>3-Spalten</span>
+                  <span>Spalten</span>
                 </button>
                 <button type="button" class="dash-mode-btn" :class="{ 'active': dashLayout.mode === 'sections' }"
                         @click="dashEditMode ? (dashLayout.mode = 'sections') : dashSwitchModeQuick('sections')">
                   <span>&#10070;</span>
                   <span>Thematisch</span>
                 </button>
+              </div>
+              <div class="dash-mode-switch" x-show="dashLayout.mode === 'columns'" role="group" aria-label="Spaltenanzahl" title="Kacheln nebeneinander">
+                <template x-for="n in [1, 2, 3, 4]" :key="'colcnt-' + n">
+                  <button type="button" class="dash-mode-btn"
+                          :class="{ 'active': (dashLayout.column_count || 3) === n }"
+                          @click="dashSwitchColsQuick(n)"
+                          x-text="n + 'x'"></button>
+                </template>
               </div>
               <template x-if="dashEditMode">
                 <span class="text-dim" style="font-size: 0.76rem;">
@@ -945,14 +1103,14 @@
 
           <!-- Interactive Drag & Drop Layout Editor -->
           <div class="dash-editor-panel" x-show="dashEditMode" x-cloak>
-            <!-- MODE A: 3-Columns Drag & Drop Editor -->
+            <!-- MODE A: Multi-Columns (1-4) Drag & Drop Editor -->
             <div x-show="dashLayout.mode === 'columns'">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
-                <strong style="font-size: 0.85rem; color: #f8fafc;">3-Spalten-Layout anordnen</strong>
-                <span class="text-dim" style="font-size: 0.74rem;">Kacheln zwischen Spalte 1–3 ziehen oder per Pfeil verschieben &bull; &#128065; blendet Kacheln ein/aus</span>
+                <strong style="font-size: 0.85rem; color: #f8fafc;" x-text="(dashLayout.column_count || 3) + '-Spalten-Layout anordnen'"></strong>
+                <span class="text-dim" style="font-size: 0.74rem;">Oben 1x–4x wählen &bull; Kacheln ziehen oder per Pfeil verschieben</span>
               </div>
-              <div class="dash-editor-cols">
-                <template x-for="(colTiles, colIdx) in dashLayout.columns" :key="'col-' + colIdx">
+              <div class="dash-editor-cols" :style="'--dash-edit-cols:' + (dashLayout.column_count || 3)">
+                <template x-for="colIdx in Array.from({ length: dashLayout.column_count || 3 }, (_, i) => i)" :key="'col-' + colIdx">
                   <div class="dash-dropzone"
                        :class="{ 'drag-over': dashDropZone === ('col-' + colIdx) }"
                        @dragover.prevent="dashDropZone = 'col-' + colIdx"
@@ -960,9 +1118,9 @@
                        @drop.prevent="dashDropOnColumn(colIdx, '')">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem; padding-bottom: 0.4rem; border-bottom: 1px solid #262830;">
                       <span style="font-size: 0.76rem; font-weight: 700; color: #93c5fd;" x-text="'Spalte ' + (colIdx + 1)"></span>
-                      <span class="font-mono text-dim" style="font-size: 0.68rem;" x-text="colTiles.length + ' Kacheln'"></span>
+                      <span class="font-mono text-dim" style="font-size: 0.68rem;" x-text="(dashLayout.columns[colIdx] || []).length + ' Kacheln'"></span>
                     </div>
-                    <template x-for="(tileId, tIdx) in colTiles" :key="tileId">
+                    <template x-for="(tileId, tIdx) in (dashLayout.columns[colIdx] || [])" :key="tileId">
                       <div class="dash-edit-tile"
                            draggable="true"
                            :class="{ 'is-hidden': dashIsHidden(tileId), 'is-dragging': dashDragTile === tileId }"
@@ -980,8 +1138,8 @@
                         <div style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
                           <button type="button" class="dash-icon-btn" title="Spalte nach links" :disabled="colIdx === 0" @click="dashShiftCol(colIdx, colIdx - 1, tileId)">&#9664;</button>
                           <button type="button" class="dash-icon-btn" title="Nach oben" :disabled="tIdx === 0" @click="dashMoveInCol(colIdx, tileId, -1)">&#9650;</button>
-                          <button type="button" class="dash-icon-btn" title="Nach unten" :disabled="tIdx === colTiles.length - 1" @click="dashMoveInCol(colIdx, tileId, 1)">&#9660;</button>
-                          <button type="button" class="dash-icon-btn" title="Spalte nach rechts" :disabled="colIdx === 2" @click="dashShiftCol(colIdx, colIdx + 1, tileId)">&#9654;</button>
+                          <button type="button" class="dash-icon-btn" title="Nach unten" :disabled="tIdx === (dashLayout.columns[colIdx] || []).length - 1" @click="dashMoveInCol(colIdx, tileId, 1)">&#9660;</button>
+                          <button type="button" class="dash-icon-btn" title="Spalte nach rechts" :disabled="colIdx >= (dashLayout.column_count || 3) - 1" @click="dashShiftCol(colIdx, colIdx + 1, tileId)">&#9654;</button>
                           <button type="button" class="dash-icon-btn"
                                   :style="dashIsHidden(tileId) ? 'color: #f87171; border-color: rgba(248,113,113,0.4);' : 'color: #34d399;'"
                                   :title="dashIsHidden(tileId) ? 'Kachel einblenden' : 'Kachel ausblenden'"
@@ -990,7 +1148,7 @@
                         </div>
                       </div>
                     </template>
-                    <div x-show="colTiles.length === 0" style="text-align: center; padding: 1.1rem 0.5rem; font-size: 0.74rem; color: #64748b;">
+                    <div x-show="(dashLayout.columns[colIdx] || []).length === 0" style="text-align: center; padding: 1.1rem 0.5rem; font-size: 0.74rem; color: #64748b;">
                       Kachel hierher ziehen
                     </div>
                   </div>
@@ -1040,6 +1198,7 @@
                           <option :value="1">1 Spalte (Breit)</option>
                           <option :value="2">2 Spalten</option>
                           <option :value="3">3 Spalten</option>
+                          <option :value="4">4 Spalten</option>
                         </select>
                         <button type="button" class="dash-icon-btn" title="Gruppe nach oben" :disabled="secIdx === 0" @click="dashMoveSection(secIdx, -1)">&#9650;</button>
                         <button type="button" class="dash-icon-btn" title="Gruppe nach unten" :disabled="secIdx === dashLayout.sections.length - 1" @click="dashMoveSection(secIdx, 1)">&#9660;</button>

@@ -316,4 +316,151 @@ func TestNfsSave_CommaClientsAndSymmetricReadOnlyToggle(t *testing.T) {
 	}
 }
 
+func TestEnterpriseSmbGlobalConfig(t *testing.T) {
+	cfg, err := NormalizeSmbGlobalConfig(SmbGlobalConfig{
+		Workgroup:       "office-net",
+		NetbiosName:     "nas-hq",
+		ServerString:    "Office ZFS Server",
+		MinProtocol:     "NT1",
+		Ntlmv1Auth:      false, // NT1 should auto-enable NTLMv1
+		ServerSigning:   "mandatory",
+		SmbEncryption:   "desired",
+		LocalMaster:     true,
+		EnableWsdd:      true,
+		AppleExtensions: true,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeSmbGlobalConfig failed: %v", err)
+	}
+	if cfg.Workgroup != "OFFICE-NET" {
+		t.Fatalf("expected uppercase WORKGROUP OFFICE-NET, got %q", cfg.Workgroup)
+	}
+	if cfg.NetbiosName != "NAS-HQ" {
+		t.Fatalf("expected uppercase NetBIOS name NAS-HQ, got %q", cfg.NetbiosName)
+	}
+	if !cfg.Ntlmv1Auth {
+		t.Fatal("expected MinProtocol=NT1 to auto-enable Ntlmv1Auth for legacy SMB1 scanners")
+	}
+
+	raw := "[global]\n   workgroup = WORKGROUP\n   passdb backend = tdbsam\n\n[homes]\n   read only = yes\n"
+	norm1 := normalizeMainSmbConfWithConfig(raw, cfg)
+	for _, want := range []string{
+		"workgroup = OFFICE-NET",
+		"netbios name = NAS-HQ",
+		"server string = Office ZFS Server",
+		"server min protocol = NT1",
+		"ntlm auth = ntlmv1-permitted",
+		"server signing = mandatory",
+		"smb encrypt = desired",
+		"local master = yes",
+	} {
+		if !strings.Contains(norm1, want) {
+			t.Errorf("expected %q in normalized [global], got:\n%s", want, norm1)
+		}
+	}
+	norm2 := normalizeMainSmbConfWithConfig(norm1, cfg)
+	if norm1 != norm2 {
+		t.Fatalf("normalizeMainSmbConfWithConfig not idempotent:\n1:\n%s\n2:\n%s", norm1, norm2)
+	}
+
+	// Reject invalid workgroup characters
+	if _, err := NormalizeSmbGlobalConfig(SmbGlobalConfig{Workgroup: "BAD\nINJECT"}); err == nil {
+		t.Fatal("expected error for invalid workgroup with newline")
+	}
+}
+
+func TestEnterpriseSmbSharePresetsAndRoundTrip(t *testing.T) {
+	m := NewManager(true, "", "")
+	bFalse := false
+
+	// 1. Scanner preset share with IP restriction, ForceUser, RW + RO users, RecycleBin
+	scannerShare := &SmbShare{
+		Name:          "Scans",
+		Path:          "/mnt/DATA/Scans",
+		Comment:       "Brother & Kyocera MFP Scans",
+		Preset:        "scanner",
+		ValidUsers:    []string{"scanner", "niklas"},
+		ReadOnlyUsers: []string{"milena", "niklas"}, // niklas in RW should be deduplicated out of RO
+		ForceUser:     "niklas",
+		HostsAllow:    "192.168.2.50, 192.168.2.0/24",
+		RecycleBin:    true,
+		VetoFiles:     true,
+		Browseable:    &bFalse,
+		Disabled:      true,
+	}
+	if err := m.SaveSmb(scannerShare); err != nil {
+		t.Fatalf("SaveSmb(scannerShare) failed: %v", err)
+	}
+
+	conf := m.generateSmbConfig(scannerShare)
+	for _, want := range []string{
+		"# nas_preset = scanner",
+		"available = no",
+		"browseable = no",
+		"oplocks = no",
+		"level2 oplocks = no",
+		"smb encrypt = off",
+		"hosts allow = 192.168.2.50 192.168.2.0/24",
+		"force user = niklas",
+		"valid users = scanner niklas milena",
+		"write list = scanner niklas",
+		"read list = milena",
+		"vfs objects = recycle",
+		"veto files = /._*/.DS_Store/Thumbs.db/desktop.ini/",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("expected %q in scanner share config, got:\n%s", want, conf)
+		}
+	}
+
+	// Round-trip parseSmbConfigFile
+	tmpConf := filepath.Join(t.TempDir(), "Scans.conf")
+	if err := os.WriteFile(tmpConf, []byte(conf), 0644); err != nil {
+		t.Fatal(err)
+	}
+	parsed := m.parseSmbConfigFile(tmpConf, "Scans")
+	if parsed == nil {
+		t.Fatal("parseSmbConfigFile returned nil")
+	}
+	if parsed.Preset != "scanner" || !parsed.Disabled || parsed.IsBrowseable() {
+		t.Fatalf("unexpected preset/disabled/browseable round-trip: %+v", parsed)
+	}
+	if !parsed.RecycleBin || !parsed.VetoFiles || parsed.SmbEncrypt != "off" {
+		t.Fatalf("unexpected VFS/encrypt round-trip: %+v", parsed)
+	}
+	if parsed.ForceUser != "niklas" || parsed.HostsAllow != "192.168.2.50 192.168.2.0/24" {
+		t.Fatalf("unexpected ForceUser/HostsAllow round-trip: %+v", parsed)
+	}
+	if !reflect.DeepEqual(parsed.ValidUsers, []string{"scanner", "niklas"}) {
+		t.Fatalf("unexpected RW ValidUsers round-trip: %v", parsed.ValidUsers)
+	}
+	if !reflect.DeepEqual(parsed.ReadOnlyUsers, []string{"milena"}) {
+		t.Fatalf("unexpected RO ReadOnlyUsers round-trip: %v", parsed.ReadOnlyUsers)
+	}
+
+	// 2. Combined TimeMachine + RecycleBin + Private preset must emit a single vfs objects line
+	tmPriv := &SmbShare{
+		Name:        "MacBackup",
+		Path:        "/mnt/DATA/MacBackup",
+		Preset:      "private",
+		TimeMachine: true,
+		RecycleBin:  true,
+		ValidUsers:  []string{"niklas"},
+	}
+	if err := m.SaveSmb(tmPriv); err != nil {
+		t.Fatalf("SaveSmb(tmPriv) failed: %v", err)
+	}
+	tmConf := m.generateSmbConfig(tmPriv)
+	if strings.Count(tmConf, "vfs objects =") != 1 {
+		t.Fatalf("expected single combined vfs objects line, got:\n%s", tmConf)
+	}
+	if !strings.Contains(tmConf, "vfs objects = catia fruit streams_xattr recycle") {
+		t.Fatalf("expected combined vfs objects = catia fruit streams_xattr recycle, got:\n%s", tmConf)
+	}
+	if !strings.Contains(tmConf, "access based share enum = yes") || !strings.Contains(tmConf, "directory mask = 2770") {
+		t.Fatalf("expected private preset ABE + 2770 mask, got:\n%s", tmConf)
+	}
+}
+
+
 

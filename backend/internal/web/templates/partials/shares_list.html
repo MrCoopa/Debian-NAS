@@ -1,12 +1,174 @@
-<div id="shares-container" hx-get="/ui/partials/shares" hx-trigger="every 8s [currentTab === 'shares' && !document.hidden], nasRefresh, shareUpdate from:body, datasetUpdate from:body, poolUpdate from:body, userUpdate from:body" hx-swap="outerHTML">
+<div id="shares-container" hx-get="/ui/partials/shares" hx-trigger="every 8s [currentTab === 'shares' && !smbGlobalOpen && !openShareModal && !document.hidden], nasRefresh, shareUpdate from:body, datasetUpdate from:body, poolUpdate from:body, userUpdate from:body" hx-swap="outerHTML">
+
+  {{$wg := "WORKGROUP"}}
+  {{$nb := ""}}
+  {{$srvStr := "%h (Debian NAS)"}}
+  {{$minProto := "SMB2"}}
+  {{$ntlmv1 := false}}
+  {{$signing := "default"}}
+  {{$smbEnc := "default"}}
+  {{$localMaster := true}}
+  {{$wsdd := true}}
+  {{$appleExt := true}}
+  {{if .SmbGlobal}}
+    {{if .SmbGlobal.Workgroup}}{{$wg = .SmbGlobal.Workgroup}}{{end}}
+    {{$nb = .SmbGlobal.NetbiosName}}
+    {{if .SmbGlobal.ServerString}}{{$srvStr = .SmbGlobal.ServerString}}{{end}}
+    {{if .SmbGlobal.MinProtocol}}{{$minProto = .SmbGlobal.MinProtocol}}{{end}}
+    {{$ntlmv1 = .SmbGlobal.Ntlmv1Auth}}
+    {{if .SmbGlobal.ServerSigning}}{{$signing = .SmbGlobal.ServerSigning}}{{end}}
+    {{if .SmbGlobal.SmbEncryption}}{{$smbEnc = .SmbGlobal.SmbEncryption}}{{end}}
+    {{$localMaster = .SmbGlobal.LocalMaster}}
+    {{$wsdd = .SmbGlobal.EnableWsdd}}
+    {{$appleExt = .SmbGlobal.AppleExtensions}}
+  {{end}}
+  {{$uncHost := "debian-nas"}}
+  {{if $nb}}
+    {{$uncHost = $nb}}
+  {{else if .System}}
+    {{if .System.Hostname}}{{$uncHost = .System.Hostname}}{{end}}
+  {{end}}
+
+  <!-- 0. Global SMB Service & Windows Network Discovery Settings -->
+  <div class="table-card" style="margin-bottom: 1.25rem;">
+    <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.65rem;">
+      <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+        <span class="toolbar-title">SMB Service &amp; Windows Discovery</span>
+        <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.32); font-size: 0.72rem; padding: 2px 7px;">
+          Workgroup: {{$wg}}
+        </span>
+        <span class="badge font-mono" style="background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); font-size: 0.72rem; padding: 2px 7px;">
+          \\{{$uncHost}}
+        </span>
+        <span class="badge font-mono" style="background: {{if eq $minProto "NT1"}}rgba(245,158,11,0.18){{else}}rgba(16,185,129,0.15){{end}}; color: {{if eq $minProto "NT1"}}#fcd34d{{else}}#6ee7b7{{end}}; border: 1px solid {{if eq $minProto "NT1"}}rgba(245,158,11,0.35){{else}}rgba(16,185,129,0.3){{end}}; font-size: 0.72rem; padding: 2px 7px;">
+          Min: {{$minProto}}
+        </span>
+        {{if $wsdd}}
+        <span class="badge font-mono" style="background: rgba(16,185,129,0.14); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.28); font-size: 0.72rem; padding: 2px 7px;" title="Windows 10/11 Network Explorer Discovery via wsdd2/LLMNR">
+          🖥️ WSDD Active
+        </span>
+        {{else}}
+        <span class="badge font-mono" style="background: rgba(100,116,139,0.2); color: #94a3b8; border: 1px solid rgba(100,116,139,0.35); font-size: 0.72rem; padding: 2px 7px;">
+          WSDD Off
+        </span>
+        {{end}}
+        {{if $ntlmv1}}
+        <span class="badge font-mono" style="background: rgba(14,165,233,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); font-size: 0.72rem; padding: 2px 7px;" title="NTLMv1 authentication permitted for network printers & scanners">
+          🖨️ Scanner Auth (NTLMv1)
+        </span>
+        {{end}}
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="btn btn-secondary btn-sm" @click="smbGlobalOpen = !smbGlobalOpen">
+          <span x-text="smbGlobalOpen ? '▲ Close Service Settings' : '⚙️ Configure Workgroup / Discovery / Scanners'">⚙️ Configure Workgroup / Discovery / Scanners</span>
+        </button>
+      </div>
+    </div>
+
+    <div x-show="smbGlobalOpen" x-cloak style="padding: 1rem 1.15rem; border-top: 1px solid var(--pf-border-color); background: rgba(15, 23, 42, 0.35);">
+      <form hx-post="/ui/actions/shares/smb/config" hx-target="#shares-container" hx-swap="outerHTML"
+            @htmx:after-request="if (event.target === $el) { const res = window.nasTriggerHasError ? window.nasTriggerHasError(event.detail.xhr) : { hasError: false }; if (event.detail.successful && !res.hasError) { smbGlobalOpen = false; } }">
+
+        <!-- Scanner / MFP Quick Helper Strip -->
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.65rem 0.85rem; margin-bottom: 1rem; border-radius: 5px; background: rgba(14, 165, 233, 0.1); border: 1px solid rgba(56, 189, 248, 0.28);">
+          <div style="font-size: 0.77rem; color: #cbd5e1; line-height: 1.4;">
+            <strong style="color: #7dd3fc;">🖨️ Network Printer &amp; Scanner Compatibility (Scan-to-SMB):</strong>
+            Most multifunction printers/scanners (Brother, Kyocera, Canon, HP, Ricoh, Epson) speak SMB2 but authenticate via legacy <code>NTLMv1</code>. Older hardware copiers may additionally require <code>SMB1 / NT1</code>.
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" @click="applySmbGlobalScannerPreset($el)">
+            🖨️ Load Scanner-Compatible Defaults
+          </button>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.85rem;">
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>Windows Workgroup</label>
+            <input type="text" name="workgroup" value="{{$wg}}" maxlength="15" placeholder="WORKGROUP" required style="text-transform: uppercase;">
+            <span class="text-dim" style="font-size: 0.69rem;">Match your Windows PCs (default: <code>WORKGROUP</code>).</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>NetBIOS Server Name (Optional)</label>
+            <input type="text" name="netbios_name" value="{{$nb}}" maxlength="15" placeholder="Empty = OS Hostname" style="text-transform: uppercase;">
+            <span class="text-dim" style="font-size: 0.69rem;">Name shown under Windows Network (max 15 chars, A–Z/0–9/-).</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>Server Description (Explorer Comment)</label>
+            <input type="text" name="server_string" value="{{$srvStr}}" maxlength="80" placeholder="%h (Debian NAS)">
+            <span class="text-dim" style="font-size: 0.69rem;"><code>%h</code> expands automatically to the NAS hostname.</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>Minimum SMB Protocol</label>
+            <select name="min_protocol">
+              <option value="SMB2" {{if eq $minProto "SMB2"}}selected{{end}}>SMB2 (Recommended — Win 10/11, macOS &amp; Modern Scanners)</option>
+              <option value="SMB3" {{if eq $minProto "SMB3"}}selected{{end}}>SMB3 Only (Strict Modern Clients Only)</option>
+              <option value="NT1" {{if eq $minProto "NT1"}}selected{{end}}>SMB1 / NT1 (Legacy Hardware Scanners &amp; Old Copiers)</option>
+            </select>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>SMB Packet Signing</label>
+            <select name="server_signing">
+              <option value="default" {{if eq $signing "default"}}selected{{end}}>Default (Negotiated Automatically)</option>
+              <option value="mandatory" {{if eq $signing "mandatory"}}selected{{end}}>Mandatory (Require Signing — High Security)</option>
+              <option value="disabled" {{if eq $signing "disabled"}}selected{{end}}>Disabled</option>
+            </select>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>Global SMB3 Encryption</label>
+            <select name="smb_encryption">
+              <option value="default" {{if eq $smbEnc "default"}}selected{{end}}>Default (Per-Share Policy)</option>
+              <option value="desired" {{if eq $smbEnc "desired"}}selected{{end}}>Desired (Encrypt when supported)</option>
+              <option value="required" {{if eq $smbEnc "required"}}selected{{end}}>Required (Force SMB3 Encryption Globally)</option>
+              <option value="off" {{if eq $smbEnc "off"}}selected{{end}}>Off (Disabled)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.6rem; margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px solid rgba(148,163,184,0.15);">
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="enable_wsdd" value="false">
+            <input type="checkbox" name="enable_wsdd" value="true" data-bool-for="enable_wsdd" {{if $wsdd}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Windows 10/11 Explorer Discovery</strong> (<code>wsdd2</code> WSD + LLMNR)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="local_master" value="false">
+            <input type="checkbox" name="local_master" value="true" data-bool-for="local_master" {{if $localMaster}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>NetBIOS Local Master Browser</strong> (<code>nmbd</code> Workgroup announcements)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="ntlmv1_auth" value="false">
+            <input type="checkbox" name="ntlmv1_auth" value="true" data-bool-for="ntlmv1_auth" {{if $ntlmv1}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Allow NTLMv1 Auth</strong> (<code>ntlmv1-permitted</code> for Printers &amp; Scanners)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="apple_extensions" value="false">
+            <input type="checkbox" name="apple_extensions" value="true" data-bool-for="apple_extensions" {{if $appleExt}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Apple SMB2/3 Extensions</strong> (<code>fruit:aapl = yes</code> for Finder &amp; Time Machine)</span>
+          </label>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.95rem;">
+          <button type="button" class="btn btn-secondary btn-sm" @click="smbGlobalOpen = false">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save SMB Service Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- 1. SMB / CIFS Shares Table -->
   <div class="table-card" style="margin-bottom: 1.5rem;">
     <div class="table-toolbar">
       <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-        <span class="toolbar-title">SMB / CIFS Shares (Windows &amp; macOS)</span>
+        <span class="toolbar-title">SMB / CIFS Shares (Windows, macOS &amp; Network Scanners)</span>
         <span class="badge font-mono" style="background: rgba(0,139,229,0.18); color: #93c5fd; border: 1px solid rgba(0,139,229,0.3); font-size: 0.72rem; padding: 1px 6px;">
-          {{len .SmbShares}} Active
+          {{len .SmbShares}} Configured
         </span>
       </div>
       <div class="toolbar-actions">
@@ -17,9 +179,9 @@
     <table class="pf-table">
       <thead>
         <tr>
-          <th>Share Name</th>
+          <th>Share Name &amp; UNC</th>
           <th>Target Dataset / Path</th>
-          <th>Access / Permissions</th>
+          <th>Profile &amp; Options</th>
           <th>Authorized Storage Users</th>
           <th>Status</th>
           <th class="col-actions">Actions</th>
@@ -36,48 +198,122 @@
         {{range $s := .SmbShares}}
         <tr>
           <td>
-            <div style="display: flex; align-items: center; gap: 0.5rem;">
+            <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
               <span class="badge-status blue" style="font-size: 0.68rem;">SMB</span>
               <strong class="font-mono text-blue">{{$s.Name}}</strong>
+              {{if eq $s.Preset "scanner"}}
+              <span class="badge font-mono" style="background: rgba(14,165,233,0.18); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); padding: 1px 6px; border-radius: 3px; font-size: 0.68rem;">🖨️ Scanner</span>
+              {{else if eq $s.Preset "private"}}
+              <span class="badge font-mono" style="background: rgba(168,85,247,0.18); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.35); padding: 1px 6px; border-radius: 3px; font-size: 0.68rem;">🔒 Private</span>
+              {{end}}
+              {{if $s.TimeMachine}}
+              <span class="badge font-mono" style="background: rgba(16,185,129,0.16); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.32); padding: 1px 6px; border-radius: 3px; font-size: 0.68rem;">🕒 Time Machine</span>
+              {{end}}
+            </div>
+            <div class="font-mono text-dim" style="font-size: 0.7rem; margin-top: 0.15rem;">
+              \\{{$uncHost}}\{{$s.Name}}{{if $s.Comment}} · {{$s.Comment}}{{end}}
             </div>
           </td>
           <td><span class="font-mono text-dim">{{$s.Path}}</span></td>
           <td>
-            <span class="badge-status {{if $s.ReadOnly}}slate{{else}}green{{end}}">
-              {{if $s.ReadOnly}}Read-Only{{else}}Read / Write{{end}}
-            </span>
+            <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+              <span class="badge-status {{if $s.ReadOnly}}slate{{else}}green{{end}}">
+                {{if $s.ReadOnly}}Read-Only{{else}}Read / Write{{end}}
+              </span>
+              {{if $s.CreateMask}}
+              <span class="badge font-mono" style="background: rgba(148,163,184,0.12); color: #94a3b8; border: 1px solid rgba(148,163,184,0.24); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="File / Directory Masks">
+                {{$s.CreateMask}}/{{$s.DirectoryMask}}
+              </span>
+              {{end}}
+              {{if $s.RecycleBin}}
+              <span class="badge font-mono" style="background: rgba(34,197,94,0.14); color: #86efac; border: 1px solid rgba(34,197,94,0.28); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Recycle Bin (.recycle/%U)">♻️ Recycle</span>
+              {{end}}
+              {{if $s.AccessBasedEnum}}
+              <span class="badge font-mono" style="background: rgba(168,85,247,0.15); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Access-Based Share Enumeration">🛡️ ABE</span>
+              {{end}}
+              {{if isUnbrowseable $s}}
+              <span class="badge font-mono" style="background: rgba(100,116,139,0.22); color: #cbd5e1; border: 1px solid rgba(100,116,139,0.38); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Hidden from Network Explorer browse list">🙈 Hidden</span>
+              {{end}}
+              {{if eq $s.SmbEncrypt "required"}}
+              <span class="badge font-mono" style="background: rgba(16,185,129,0.16); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;">🔐 SMB3 Enc</span>
+              {{else if eq $s.SmbEncrypt "off"}}
+              <span class="badge font-mono" style="background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;">Enc: Off</span>
+              {{end}}
+              {{if $s.HostsAllow}}
+              <span class="badge font-mono" style="background: rgba(245,158,11,0.15); color: #fcd34d; border: 1px solid rgba(245,158,11,0.32); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Allowed Hosts: {{$s.HostsAllow}}">🌐 IP Filter</span>
+              {{end}}
+            </div>
           </td>
           <td>
             {{if $s.GuestOk}}
             <span class="badge-status green" style="font-size: 0.75rem;">🟢 Everyone (Guest / No Password)</span>
-            {{else if gt (len $s.ValidUsers) 0}}
-            {{range $u := $s.ValidUsers}}
-            <span class="badge font-mono"
-              style="background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(59,130,246,0.35); padding: 2px 7px; border-radius: 2px; margin: 1px 2px; display: inline-block; font-size: 0.75rem;">
-              👤 {{$u}}
-            </span>
-            {{end}}
+            {{else if or (gt (sliceLen $s.ValidUsers) 0) (gt (sliceLen $s.ReadOnlyUsers) 0)}}
+              {{range $u := $s.ValidUsers}}
+              <span class="badge font-mono"
+                style="background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(59,130,246,0.35); padding: 2px 7px; border-radius: 2px; margin: 1px 2px; display: inline-block; font-size: 0.75rem;">
+                👤 {{$u}}
+              </span>
+              {{end}}
+              {{if $s.ReadOnlyUsers}}
+              {{range $ru := $s.ReadOnlyUsers}}
+              <span class="badge font-mono"
+                style="background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.34); padding: 2px 7px; border-radius: 2px; margin: 1px 2px; display: inline-block; font-size: 0.75rem;" title="Read-Only User">
+                👁️ {{$ru}} (RO)
+              </span>
+              {{end}}
+              {{end}}
             {{else}}
             <span class="badge-status blue" style="font-size: 0.75rem;">👥 All NAS Users (@nasusers)</span>
             {{end}}
+            {{if $s.ForceUser}}
+            <span class="badge font-mono" style="background: rgba(14,165,233,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.3); padding: 2px 6px; border-radius: 2px; margin: 1px 2px; display: inline-block; font-size: 0.7rem;" title="All written files forced to owner {{$s.ForceUser}}">
+              ↳ owner: {{$s.ForceUser}}
+            </span>
+            {{end}}
           </td>
-          <td><span class="badge-status green">Active</span></td>
+          <td>
+            {{if $s.Disabled}}
+            <span class="badge-status slate">Disabled</span>
+            {{else}}
+            <span class="badge-status green">Active</span>
+            {{end}}
+          </td>
           <td class="col-actions">
             <div style="display: flex; gap: 0.35rem; justify-content: flex-end; flex-wrap: wrap;">
               <button type="button" class="btn btn-secondary btn-sm"
                 data-name="{{$s.Name}}"
                 data-path="{{$s.Path}}"
                 data-comment="{{$s.Comment}}"
+                data-preset="{{$s.Preset}}"
                 data-timemachine="{{$s.TimeMachine}}"
                 data-readonly="{{$s.ReadOnly}}"
                 data-guest="{{$s.GuestOk}}"
-                data-users="{{join $s.ValidUsers ","}}"
-                @click="openEditSmbShare($el.dataset.name, $el.dataset.path, $el.dataset.readonly === 'true', $el.dataset.guest === 'true', $el.dataset.users, $el.dataset.comment, $el.dataset.timemachine === 'true')">Edit</button>
+                data-users="{{joinSafe $s.ValidUsers ","}}"
+                data-ro-users="{{joinSafe $s.ReadOnlyUsers ","}}"
+                data-browseable="{{if isUnbrowseable $s}}false{{else}}true{{end}}"
+                data-abe="{{$s.AccessBasedEnum}}"
+                data-recycle="{{$s.RecycleBin}}"
+                data-veto="{{$s.VetoFiles}}"
+                data-encrypt="{{$s.SmbEncrypt}}"
+                data-hosts-allow="{{$s.HostsAllow}}"
+                data-hosts-deny="{{$s.HostsDeny}}"
+                data-force-user="{{$s.ForceUser}}"
+                data-create-mask="{{$s.CreateMask}}"
+                data-dir-mask="{{$s.DirectoryMask}}"
+                data-disabled="{{$s.Disabled}}"
+                @click="openEditSmbShare($el.dataset.name, $el.dataset.path, $el.dataset.readonly === 'true', $el.dataset.guest === 'true', $el.dataset.users, $el.dataset.comment, $el.dataset.timemachine === 'true', $el.dataset)">Edit</button>
+              <button type="button" class="btn btn-secondary btn-sm"
+                hx-post="/ui/actions/shares/smb/toggle?name={{urlquery $s.Name}}"
+                hx-target="#shares-container"
+                hx-swap="outerHTML"
+                title="{{if $s.Disabled}}Enable SMB share{{else}}Temporarily disable SMB share without deleting{{end}}">
+                {{if $s.Disabled}}Enable{{else}}Disable{{end}}
+              </button>
               <button type="button" class="btn btn-secondary btn-sm"
                 hx-post="/ui/actions/shares/smb/fix-permissions?name={{urlquery $s.Name}}"
                 hx-target="#shares-container"
                 hx-swap="outerHTML"
-                title="Fix folder ownership and permissions (nasusers / 2775)">Fix Permissions</button>
+                title="Fix folder ownership and permissions">Fix Perms</button>
               <button type="button" class="btn btn-danger btn-sm" hx-delete="/ui/actions/shares/smb?name={{urlquery $s.Name}}"
                 hx-confirm="Delete SMB share '{{$s.Name}}'?" hx-target="#shares-container"
                 hx-swap="outerHTML">Delete</button>

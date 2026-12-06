@@ -436,22 +436,14 @@
   {{end}}
 </div>
 {{else if .DashboardLayout}}
-<div class="omv-dashboard-grid" id="system-metrics-container" x-show="!dashEditMode" hx-get="/ui/partials/system" hx-trigger="every 4s [currentTab === 'dashboard' && !document.hidden], nasRefresh, poolUpdate from:body, diskUpdate from:body, shareUpdate from:body, datasetUpdate from:body, snapshotUpdate from:body" hx-swap="outerHTML">
-  <div class="omv-column">
-    {{range $tileID := .DashboardLayout.VisibleColumnTiles 0}}
-      {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
-    {{end}}
-  </div>
-  <div class="omv-column">
-    {{range $tileID := .DashboardLayout.VisibleColumnTiles 1}}
-      {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
-    {{end}}
-  </div>
-  <div class="omv-column">
-    {{range $tileID := .DashboardLayout.VisibleColumnTiles 2}}
-      {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
-    {{end}}
-  </div>
+<div class="omv-dashboard-grid dash-grid-cols-{{.DashboardLayout.SafeColumnCount}}" id="system-metrics-container" x-show="!dashEditMode" hx-get="/ui/partials/system" hx-trigger="every 4s [currentTab === 'dashboard' && !document.hidden], nasRefresh, poolUpdate from:body, diskUpdate from:body, shareUpdate from:body, datasetUpdate from:body, snapshotUpdate from:body" hx-swap="outerHTML">
+  {{range $colTiles := .DashboardLayout.VisibleEffectiveColumns}}
+    <div class="omv-column">
+      {{range $tileID := $colTiles}}
+        {{template "dash_render_tile" (dict "Tile" $tileID "Root" $)}}
+      {{end}}
+    </div>
+  {{end}}
 </div>
 {{else}}
 <div class="omv-dashboard-grid" id="system-metrics-container" x-show="!dashEditMode" hx-get="/ui/partials/system" hx-trigger="every 4s [currentTab === 'dashboard' && !document.hidden], nasRefresh, poolUpdate from:body, diskUpdate from:body, shareUpdate from:body, datasetUpdate from:body, snapshotUpdate from:body" hx-swap="outerHTML">

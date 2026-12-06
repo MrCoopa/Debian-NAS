@@ -1,5 +1,5 @@
 <div class="modal-backdrop" x-show="openShareModal" x-cloak @mousedown="handleBackdropMouseDown($event)" @mouseup="handleBackdropMouseUp($event, () => openShareModal = false)">
-  <div class="modal-box">
+  <div class="modal-box" style="max-width: 680px; width: 95vw; max-height: 90vh; overflow-y: auto;">
     <div class="modal-header">
       <h3 x-text="isEditingShare ? ('Edit ' + (shareForm.proto === 'nfs' ? 'NFS Export: ' : 'SMB Share: ') + (shareForm.name || shareForm.path)) : 'Create Network File Share'"></h3>
       <button type="button" class="modal-close" @click="openShareModal = false">&times;</button>
@@ -14,30 +14,59 @@
 
       <div class="modal-inline-error" x-show="shareFormError" x-text="shareFormError" x-cloak></div>
 
-      <!-- Share Name (SMB only) -->
-      <div class="form-group" x-show="shareForm.proto === 'smb'">
-        <label>Share Name</label>
-        <input type="text" name="name" x-model="shareForm.name" :readonly="isEditingShare" :disabled="shareForm.proto !== 'smb'" placeholder="e.g. Media, Backups" :required="shareForm.proto === 'smb'">
+      <!-- Protocol & Purpose Preset Row -->
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.75rem;">
+        <div class="form-group">
+          <label>Protocol</label>
+          <select name="proto" x-model="shareForm.proto" :disabled="isEditingShare">
+            <option value="smb">SMB / CIFS (Windows, macOS, Network Scanners)</option>
+            <option value="nfs">NFS Export (Linux, Proxmox VE, Kubernetes)</option>
+          </select>
+        </div>
+
+        <div class="form-group" x-show="shareForm.proto === 'smb'">
+          <label>Purpose Preset (TrueNAS Standard)</label>
+          <select name="preset" x-model="shareForm.preset" :disabled="shareForm.proto !== 'smb'" @change="applySmbSharePreset($event.target.value)">
+            <option value="default">Default Multi-Protocol / Team Share</option>
+            <option value="scanner">🖨️ Network Printer / Scanner (Scan-to-SMB)</option>
+            <option value="private">🔒 Private User / Dept Share (0660 + ABE)</option>
+            <option value="timemachine">🕒 Apple Time Machine Backup (vfs_fruit)</option>
+            <option value="readonly">📖 Read-Only Archive / Media Share</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Contextual Scanner Guidance Banner -->
+      <div x-show="shareForm.proto === 'smb' && shareForm.preset === 'scanner'" x-cloak
+           style="margin-bottom: 0.85rem; padding: 0.65rem 0.8rem; border-radius: 5px; background: rgba(14, 165, 233, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); font-size: 0.76rem; line-height: 1.45; color: #bae6fd;">
+        <strong>🖨️ Scan-to-SMB Profile Active:</strong> Disables opportunistic file locks (<code>oplocks = no</code>) and per-share SMB3 encryption so embedded MFP firmware (Brother, Kyocera, Canon, HP, Ricoh, Epson) can assemble multi-page PDFs cleanly.
+        <span class="text-dim" style="display: block; margin-top: 0.2rem;">Tip: If your printer/scanner fails authentication, enable <strong>Allow NTLMv1 Auth</strong> in the <em>SMB Service &amp; Windows Discovery</em> card on the Shares page.</span>
+      </div>
+
+      <!-- Share Name & Comment Row (SMB only) -->
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem;" x-show="shareForm.proto === 'smb'">
+        <div class="form-group">
+          <label>Share Name (Windows UNC Name)</label>
+          <input type="text" name="name" x-model="shareForm.name" :disabled="shareForm.proto !== 'smb'" placeholder="e.g. Scans, Media, Backups" :required="shareForm.proto === 'smb'">
+        </div>
+
+        <div class="form-group">
+          <label>Description / Explorer Comment</label>
+          <input type="text" name="comment" x-model="shareForm.comment" :disabled="shareForm.proto !== 'smb'" placeholder="Shown in Windows Explorer Network view">
+        </div>
       </div>
       <!-- For NFS, submit path as fallback name -->
       <input type="hidden" name="name" :value="shareForm.name || shareForm.path" :disabled="shareForm.proto === 'smb'">
-
-      <!-- Share Comment / Description (SMB only) -->
-      <div class="form-group" x-show="shareForm.proto === 'smb'">
-        <label>Description / Comment (Optional)</label>
-        <input type="text" name="comment" x-model="shareForm.comment" :disabled="shareForm.proto !== 'smb'" placeholder="Optional share description">
-      </div>
 
       <!-- Dataset / Mountpoint Selector -->
       <div class="form-group">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem; gap: 0.5rem; flex-wrap: wrap;">
           <label style="margin: 0;">Dataset / Folder Path</label>
           <button type="button" @click="shareCustomPathMode = !shareCustomPathMode" style="background: none; border: none; color: #008be5; font-size: 0.72rem; cursor: pointer; text-decoration: underline;">
-            <span x-text="shareCustomPathMode ? 'Pick from available Datasets' : 'Enter Custom Path'"></span>
+            <span x-text="shareCustomPathMode ? 'Pick from available Datasets' : 'Enter Custom Subfolder Path'"></span>
           </button>
         </div>
 
-        <!-- Dropdown + Quick Chips refreshed automatically on pool/dataset updates -->
         <div id="share-modal-datasets"
              hx-get="/ui/partials/modals/share_datasets"
              hx-trigger="poolUpdate from:body, datasetUpdate from:body, refreshShareDatasets from:body"
@@ -46,61 +75,143 @@
           {{template "partials/share_datasets_picker.html" .}}
         </div>
 
-        <!-- Free-text Custom Path Input -->
         <div x-show="shareCustomPathMode" style="margin-top: 0.5rem;">
-          <input type="text" x-model="shareForm.path" placeholder="e.g. /mnt/DATA/CustomFolder" style="width: 100%;">
+          <input type="text" x-model="shareForm.path" placeholder="e.g. /mnt/DATA/Scans" style="width: 100%;">
         </div>
 
-        <!-- Always bind the actual path value to name="path" for form submission -->
         <input type="hidden" name="path" :value="shareForm.path">
-      </div>
-
-      <div class="form-group">
-        <label>Protocol</label>
-        <select name="proto" x-model="shareForm.proto" :disabled="isEditingShare">
-          <option value="smb">SMB / CIFS (Windows, macOS, Explorer)</option>
-          <option value="nfs">NFS Export (Linux, Proxmox VE, Unix)</option>
-        </select>
       </div>
 
       <!-- NFS Allowed Clients -->
       <div class="form-group" x-show="shareForm.proto === 'nfs'">
         <label>Allowed Client Network / IP (CIDR)</label>
         <input type="text" name="allowed_clients" x-model="shareForm.allowed_clients" placeholder="e.g. 192.168.1.0/24 or *">
-        <span class="text-dim" style="font-size: 0.72rem;">Examples: <code>*</code> (all hosts), <code>192.168.1.0/24</code> (LAN subnet), or a specific IP.</span>
+        <span class="text-dim" style="font-size: 0.72rem;">Examples: <code>*</code> (all hosts), <code>192.168.1.0/24</code> (LAN subnet), or per-host options like <code>192.168.1.10(rw,sync)</code>.</span>
       </div>
 
+      <!-- Access Control Policy -->
       <div class="form-group">
-        <label>Access Control Policy</label>
+        <label>Share Access Mode</label>
         <select name="access" x-model="shareForm.access">
-          <option value="restricted">Authenticated Users (Read/Write)</option>
-          <option value="readonly">Read-Only (Authenticated)</option>
+          <option value="restricted">Authenticated Storage Users (Read/Write &amp; Granular RO)</option>
+          <option value="readonly">Read-Only for All Allowed Users</option>
           <option value="guest" x-show="shareForm.proto === 'smb'">Public / Guest Access (No password required)</option>
         </select>
       </div>
 
-      <!-- Allowed Users checkboxes (only for authenticated SMB shares) -->
+      <!-- Per-User RW / RO Permissions (only for authenticated SMB shares) -->
       <div class="form-group" x-show="shareForm.proto === 'smb' && shareForm.access !== 'guest'">
-        <label>Allowed Users (Optional - Leave empty for all Storage Users)</label>
+        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.3rem;">
+          <label style="margin: 0;">User Permissions (RW = Read/Write, RO = Read-Only)</label>
+          <span class="text-dim" style="font-size: 0.7rem;">Leave all unchecked to grant access to all NAS users (<code>@nasusers</code>)</span>
+        </div>
         <div id="share-modal-users"
              hx-get="/ui/partials/modals/share_users"
              hx-trigger="userUpdate from:body, refreshShareUsers from:body"
              hx-target="this"
              hx-swap="innerHTML"
-             style="display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 0.4rem; background: rgba(15, 23, 42, 0.4); border: 1px solid var(--pf-border-color); padding: 0.6rem; border-radius: 4px; max-height: 110px; overflow-y: auto;">
+             style="display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 0.45rem; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--pf-border-color); padding: 0.6rem; border-radius: 4px; max-height: 150px; overflow-y: auto;">
           {{template "partials/share_users_checkboxes.html" .}}
         </div>
-        <span class="text-dim" style="font-size: 0.7rem;">
-          Select the users who should have access. If no users are selected, all NAS users (@nasusers) will have access.
-        </span>
       </div>
 
-      <div class="form-group" x-show="shareForm.proto === 'smb'" style="margin-top: 0.35rem;">
-        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 500;">
+      <!-- Quick Toggles Row (SMB) -->
+      <div x-show="shareForm.proto === 'smb'" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.5rem; margin-top: 0.35rem; margin-bottom: 0.65rem;">
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="enabled" :value="shareForm.enabled ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+          <input type="checkbox" x-model="shareForm.enabled" style="width: auto; margin: 0;">
+          <span>Share Enabled (<code>available = yes</code>)</span>
+        </label>
+
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="browseable" :value="shareForm.browseable ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+          <input type="checkbox" x-model="shareForm.browseable" style="width: auto; margin: 0;">
+          <span>Visible in Windows Explorer (<code>browseable</code>)</span>
+        </label>
+
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="recycle_bin" :value="shareForm.recycle_bin ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+          <input type="checkbox" x-model="shareForm.recycle_bin" style="width: auto; margin: 0;">
+          <span>Enable Recycle Bin (<code>.recycle/%U</code>)</span>
+        </label>
+
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
           <input type="hidden" name="time_machine" :value="shareForm.time_machine ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
           <input type="checkbox" x-model="shareForm.time_machine" style="width: auto; margin: 0;">
-          <span>Enable macOS Time Machine Support (vfs_fruit)</span>
+          <span>macOS Time Machine (<code>vfs_fruit</code>)</span>
         </label>
+      </div>
+
+      <!-- Hidden Advanced Bindings (always submitted for SMB even if Advanced panel is collapsed) -->
+      <input type="hidden" name="access_based_enum" :value="shareForm.access_based_enum ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+      <input type="hidden" name="veto_files" :value="shareForm.veto_files ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+
+      <!-- Collapsible Enterprise / Advanced SMB Options -->
+      <div x-show="shareForm.proto === 'smb'" style="margin-bottom: 0.85rem; border: 1px solid var(--pf-border-color); border-radius: 5px; background: rgba(15, 23, 42, 0.35);">
+        <button type="button" @click="showSmbAdvanced = !showSmbAdvanced"
+                style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 0.55rem 0.8rem; background: none; border: none; color: #cbd5e1; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-align: left;">
+          <span>⚙️ Advanced SMB Options (Permissions, ABE, Force User, Encryption &amp; Host IP Filter)</span>
+          <span class="font-mono text-dim" x-text="showSmbAdvanced ? '▲ Hide' : '▼ Show'"></span>
+        </button>
+
+        <div x-show="showSmbAdvanced" x-cloak style="padding: 0.75rem 0.8rem; border-top: 1px solid var(--pf-border-color);">
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem;">
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+              <label>Unix File / Directory Mask</label>
+              <select name="perm_mode" x-model="shareForm.perm_mode" :disabled="shareForm.proto !== 'smb'">
+                <option value="0664:2775">0664 / 2775 — Group Collaborative (Standard)</option>
+                <option value="0660:2770">0660 / 2770 — Strict Private (No World Access)</option>
+                <option value="0666:2777">0666 / 2777 — Open Multi-Service / Scanner</option>
+                <option value="0644:0755">0644 / 0755 — Owner Write, Others Read</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+              <label>Force File Owner (<code>force user</code>)</label>
+              <select name="force_user" x-model="shareForm.force_user" :disabled="shareForm.proto !== 'smb'">
+                <option value="">— Connecting User (Standard) —</option>
+                {{range $u := .Users}}
+                <option value="{{$u.Username}}">{{$u.Username}} (Force ownership to {{$u.Username}})</option>
+                {{end}}
+                <option value="nobody">nobody (Unprivileged Guest)</option>
+              </select>
+              <span class="text-dim" style="font-size: 0.68rem;">Ideal for Scanner shares: scans uploaded by printer account belong directly to your user.</span>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+              <label>SMB3 Transport Encryption</label>
+              <select name="smb_encrypt" x-model="shareForm.smb_encrypt" :disabled="shareForm.proto !== 'smb'">
+                <option value="default">Inherit Global Setting (Default)</option>
+                <option value="off">Disabled / Off (Recommended for Scanners/MFPs)</option>
+                <option value="desired">Desired (Encrypt when supported)</option>
+                <option value="required">Required (Strict SMB3 Only — blocks SMB2)</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+              <label>Hosts Allow (IP / Subnet Whitelist)</label>
+              <input type="text" name="hosts_allow" x-model="shareForm.hosts_allow" :disabled="shareForm.proto !== 'smb'" placeholder="e.g. 192.168.2.50 192.168.2.0/24">
+              <span class="text-dim" style="font-size: 0.68rem;">Leave empty to allow all LAN clients, or restrict e.g. to your scanner IP.</span>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.6rem;">
+            <label>Hosts Deny (Optional IP / Subnet Blacklist)</label>
+            <input type="text" name="hosts_deny" x-model="shareForm.hosts_deny" :disabled="shareForm.proto !== 'smb'" placeholder="e.g. 192.168.2.200">
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.5rem; margin-top: 0.35rem;">
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="checkbox" x-model="shareForm.access_based_enum" style="width: auto; margin: 0;">
+              <span>Access-Based Share Enumeration (ABE — hide share from unauthorized users)</span>
+            </label>
+
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="checkbox" x-model="shareForm.veto_files" style="width: auto; margin: 0;">
+              <span>Hide/Block OS Clutter (<code>.DS_Store</code>, <code>Thumbs.db</code>, <code>._*</code>)</span>
+            </label>
+          </div>
+        </div>
       </div>
 
       <div class="modal-actions">

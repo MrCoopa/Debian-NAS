@@ -10,7 +10,7 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
 
 * **OpenMediaVault 6 / 7 Dark Dashboard Design (Customizable via Drag & Drop):**
   * **Authentic OMV Design System:** Distinctive blue topbar (`#008be5`), dark charcoal sidebar (`#181818`), breadcrumb navigation (`🏠 | Dashboard`), and responsive dashboard layouts.
-  * **Customizable Columns & Thematic Sections:** Instantly switch between the **3-Column Grid** and **Thematic Sections** (custom section titles, 6 accent colors, 1–3 columns per group). Rearrange any of the 11 tiles via **Drag & Drop** (or arrow/touch controls) and show/hide individual widgets; persisted centrally on the NAS (`/etc/nas/dashboard_layout.json`) across all devices and browsers.
+  * **Customizable 1–4 Columns & Thematic Sections:** Instantly switch between **1, 2, 3, or 4 columns side-by-side (`1x–4x`)** as well as between the **Column Grid** and **Thematic Sections** (custom section titles, 6 accent colors, **1–4 columns** per group). Rearrange any of the 11 tiles via **Drag & Drop** (or arrow/touch controls) and show/hide individual widgets; persisted centrally on the NAS (`/etc/nas/dashboard_layout.json`) across all devices and browsers.
   * **Real Dashboard Widgets:** CPU RRD graph, CPU utilization donut, concentric load average rings (1m, 5m, 15m), memory donut (with ZFS ARC auto-detection & quick tune button), active service pills (SSH, SMB, ZFS), OS/kernel info, uptime, network interface overview with live throughput chart, update status, and S.M.A.R.T. physical disk tiles.
 * **Native OpenZFS Foundation & Live ARC Tuning (First-Class Core Engine):**
   * **No Optional Plugin:** Unlike OpenMediaVault, where ZFS is only retrofitted through third-party plugins (omv-extras), OpenZFS in **Debian NAS** is the fundamental, native core storage system.
@@ -41,8 +41,10 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
   * **15 Granular Event Triggers:** Toggle alerts for ZFS Pool health/errors/capacity/scrubs, S.M.A.R.T. failures & overheating, Cloud Sync success/failure, Snapshot task success/failure, failed Web-UI logins, system thermal/RAM overload, daemon startup, and GitHub updates.
   * **Running & Completed Jobs:** Live tracking of ZFS Scrubs (with percentage progress bars), Rclone Cloud Sync tasks, Periodic Snapshot tasks, and S.M.A.R.T. self-tests.
   * **Event Log:** Chronological activity stream with a 1-click "Clear Log" action.
-* **File Shares & User Management:**
-  * **Samba (SMB):** Native Windows network discovery (`wsdd2`), macOS Time Machine support, and granular user/guest permissions.
+* **Enterprise File Shares (TrueNAS-Grade SMB / CIFS & NFS) & User Management:**
+  * **Global SMB Service & Windows Explorer Discovery:** Configure **Windows Workgroup**, **NetBIOS Server Name**, **Server Description**, **Windows 10/11 Network Discovery (`wsdd2` WSD + LLMNR)**, **NetBIOS Local Master Browser (`nmbd`)**, **Minimum SMB Protocol (`SMB2`, `SMB3`, `NT1`)**, **SMB Packet Signing**, and **Global SMB3 Encryption** directly in the WebUI (`/etc/nas/smb_global.json`).
+  * **Network Printer & Scanner Support (`Scan-to-SMB` Industry Standard):** Built-in **1-Click Scanner/MFP Compatibility** (`ntlm auth = ntlmv1-permitted` and optional `NT1` for legacy office copiers) paired with a dedicated **Scanner Share Preset** (`oplocks = no`, `smb encrypt = off`, `force user` ownership mapping, and `hosts allow` IP/CIDR whitelisting) for reliable multi-page PDF/TIFF scanning from Brother, Kyocera, Canon, HP, Ricoh, and Epson devices.
+  * **Granular Permissions & VFS Features:** TrueNAS-style purpose presets (*Default*, *Scanner*, *Private `0660/2770` + ABE*, *Time Machine*, *Read-Only*), separate per-share **Read/Write (`write list`)** and **Read-Only (`read list`)** user assignments, **Access-Based Share Enumeration (ABE)**, **Recycle Bin (`vfs_recycle` in `.recycle/%U`)**, OS clutter filtering (`.DS_Store`, `Thumbs.db`), hidden shares (`browseable = no`), non-destructive enable/disable toggles, and share renaming.
   * **NFS Kernel Server:** Low-latency exports for Linux clients, Proxmox VE, and virtualization clusters.
 * **TrueNAS-Style Cloud Sync Tasks (Bare-Metal Rclone Engine):**
   * **100% Linux Native & Container-Free:** Maximum throughput and minimal latency through direct OS process execution on Debian 13.
@@ -294,10 +296,10 @@ Debian NAS was designed from the ground up to ensure **real, reliable HDD spindo
 
 ## Network Services & Windows Discovery
 
-* **Windows 10/11 Explorer Network Discovery (`wsdd2`):**
-  On Debian 13 (Trixie), the legacy Python package `wsdd` has been replaced by the native, resource-efficient C implementation `wsdd2`. It is configured and started automatically so your NAS appears instantly under "Network" in Windows File Explorer.
-* **Samba (SMB) File Shares:**
-  Configured cleanly via `/etc/samba/nas-shares.conf`. Supports guest access, dedicated storage users (group `nasusers`), and macOS Time Machine backups.
+* **Windows 10/11 Explorer Network Discovery (`wsdd2` & `nmbd`):**
+  On Debian 13 (Trixie), `wsdd2` provides native WSD + LLMNR network discovery and reads your configured **Workgroup** and **NetBIOS Name** directly from `/etc/samba/smb.conf`. Combined with `nmbd` Local Master Browser announcements, your NAS appears cleanly under "Network" in Windows File Explorer.
+* **Enterprise Samba (SMB) Service & Printer/Scanner Support:**
+  Global service parameters (`/etc/nas/smb_global.json` & `/etc/samba/smb.conf`) and per-share definitions (`/etc/samba/nas.d/*.conf` -> `/etc/samba/nas-shares.conf`) are validated via `testparm -s` and hot-reloaded without dropping active SMB sessions. Supports Scan-to-SMB printers/scanners (`NTLMv1` auth, `oplocks = no`, `force user`, IP `hosts allow`), granular RW/RO user lists, Access-Based Share Enumeration (`ABE`), Recycle Bin (`vfs_recycle`), `kernel change notify`, and macOS Time Machine backups.
 * **NFS Kernel Server:**
   Exports configured under `/etc/exports.d/` for high-throughput, low-latency connections to Linux workstations, Proxmox VE, and Docker hosts.
 
