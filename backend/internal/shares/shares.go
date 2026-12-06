@@ -71,10 +71,21 @@ func (s *SmbShare) IsBrowseable() bool {
 
 type NfsExport struct {
 	Path           string `json:"path"`
-	AllowedClients string `json:"allowed_clients"` // e.g. "192.168.1.0/24" or "*"
-	AllowedHosts   string `json:"allowed_hosts"`   // frontend alias fallback
-	Options        string `json:"options"`         // rw,sync,no_subtree_check
+	Comment        string `json:"comment,omitempty"`
+	Preset         string `json:"preset,omitempty"`         // "default", "proxmox", "kubernetes", "media", "readonly"
+	AllowedClients string `json:"allowed_clients"`          // e.g. "192.168.1.0/24" or "*"
+	AllowedHosts   string `json:"allowed_hosts"`            // frontend alias fallback
+	Options        string `json:"options"`                  // rw,sync,no_subtree_check,no_root_squash
+	SyncMode       string `json:"sync_mode,omitempty"`      // "sync", "async"
+	SquashMode     string `json:"squash_mode,omitempty"`    // "no_root_squash", "root_squash", "all_squash"
+	SubtreeCheck   bool   `json:"subtree_check,omitempty"`  // false => no_subtree_check
+	Security       string `json:"security,omitempty"`       // "sys", "krb5", "krb5i", "krb5p"
+	AnonUid        string `json:"anon_uid,omitempty"`       // e.g. "65534"
+	AnonGid        string `json:"anon_gid,omitempty"`       // e.g. "65534"
+	Crossmnt       bool   `json:"crossmnt,omitempty"`       // traverse child ZFS datasets
+	InsecurePorts  bool   `json:"insecure_ports,omitempty"` // allow source ports >1024 (macOS/Docker/K8s)
 	ReadOnly       bool   `json:"read_only"`
+	Disabled       bool   `json:"disabled,omitempty"`
 	Enabled        bool   `json:"enabled"`
 }
 
@@ -91,7 +102,9 @@ type Manager struct {
 	nfsConfFile    string
 	authConfigPath string
 	smbGlobalPath  string
+	nfsGlobalPath  string
 	smbGlobal      SmbGlobalConfig
+	nfsGlobal      NfsGlobalConfig
 	smbShares      map[string]*SmbShare
 	nfsExports     map[string]*NfsExport
 	users          map[string]StorageUser
@@ -106,7 +119,9 @@ func NewManager(mockMode bool, sambaConfDir, nfsConfFile string) *Manager {
 		nfsConfFile:    nfsConfFile,
 		authConfigPath: "/etc/nas/users_auth.json",
 		smbGlobalPath:  "/etc/nas/smb_global.json",
+		nfsGlobalPath:  "/etc/nas/nfs_global.json",
 		smbGlobal:      DefaultSmbGlobalConfig(),
+		nfsGlobal:      DefaultNfsGlobalConfig(),
 		smbShares:      make(map[string]*SmbShare),
 		nfsExports:     make(map[string]*NfsExport),
 		users:          make(map[string]StorageUser),
@@ -118,6 +133,7 @@ func NewManager(mockMode bool, sambaConfDir, nfsConfFile string) *Manager {
 		m.initMockShares()
 	} else {
 		m.loadSmbGlobalConfigLocked()
+		m.loadNfsGlobalConfigLocked()
 		m.loadUserPasswordsLocked()
 		m.loadLinuxShares()
 		m.loadLinuxUsers()
@@ -403,20 +419,35 @@ func (m *Manager) initMockShares() {
 	m.nfsExports = map[string]*NfsExport{
 		"/mnt/DATA/Backup": {
 			Path:           "/mnt/DATA/Backup",
+			Comment:        "Proxmox & Backup Storage",
+			Preset:         "proxmox",
 			AllowedClients: "192.168.2.0/24",
-			Options:        "rw,sync,no_subtree_check",
+			Options:        "rw,sync,no_subtree_check,no_root_squash,crossmnt",
+			SyncMode:       "sync",
+			SquashMode:     "no_root_squash",
+			Security:       "sys",
+			Crossmnt:       true,
 			Enabled:        true,
 		},
 		"/mnt/MEDIA-12TB/data": {
 			Path:           "/mnt/MEDIA-12TB/data",
+			Comment:        "High-Throughput Media Export",
+			Preset:         "media",
 			AllowedClients: "192.168.2.0/24",
-			Options:        "rw,async,no_subtree_check",
+			Options:        "rw,async,no_subtree_check,no_root_squash",
+			SyncMode:       "async",
+			SquashMode:     "no_root_squash",
+			Security:       "sys",
 			Enabled:        true,
 		},
 		"/mnt/SSD-MIRROR/mail-archiver": {
 			Path:           "/mnt/SSD-MIRROR/mail-archiver",
+			Preset:         "default",
 			AllowedClients: "192.168.2.0/24",
 			Options:        "rw,sync,no_subtree_check,no_root_squash",
+			SyncMode:       "sync",
+			SquashMode:     "no_root_squash",
+			Security:       "sys",
 			Enabled:        true,
 		},
 	}
@@ -445,16 +476,49 @@ func (m *Manager) loadLinuxShares() {
 		}
 	}
 
-	// 2. Read existing NFS exports
+	// 2. Read existing NFS exports (including disabled entries and # nas_nfs_meta metadata)
 	if f, err := os.Open(m.nfsConfFile); err == nil {
 		defer f.Close()
 		scanner := bufio.NewScanner(f)
+		var pendingMeta struct {
+			Preset  string `json:"preset"`
+			Comment string `json:"comment"`
+		}
+		hasPendingMeta := false
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
-			if line == "" || strings.HasPrefix(line, "#") {
+			if line == "" {
+				hasPendingMeta = false
+				continue
+			}
+			if strings.HasPrefix(line, "# nas_nfs_meta ") {
+				rawMeta := strings.TrimSpace(strings.TrimPrefix(line, "# nas_nfs_meta "))
+				pendingMeta.Preset = ""
+				pendingMeta.Comment = ""
+				if json.Unmarshal([]byte(rawMeta), &pendingMeta) == nil {
+					hasPendingMeta = true
+				}
+				continue
+			}
+			isDisabled := false
+			if strings.HasPrefix(line, "# [DISABLED] ") {
+				isDisabled = true
+				line = strings.TrimSpace(strings.TrimPrefix(line, "# [DISABLED] "))
+			} else if strings.HasPrefix(line, "#") {
 				continue
 			}
 			if exp := parseNfsExportLine(line); exp != nil {
+				if hasPendingMeta {
+					if pendingMeta.Preset != "" {
+						exp.Preset = pendingMeta.Preset
+					}
+					exp.Comment = pendingMeta.Comment
+					hasPendingMeta = false
+				}
+				if isDisabled {
+					exp.Disabled = true
+					exp.Enabled = false
+				}
 				if existing, ok := m.nfsExports[exp.Path]; ok && existing != nil {
 					existing.AllowedClients = strings.TrimSpace(existing.AllowedClients + " " + exp.AllowedClients)
 				} else {
@@ -531,13 +595,16 @@ func parseNfsExportLine(line string) *NfsExport {
 	if allowedClients == "" {
 		allowedClients = "*"
 	}
-	return &NfsExport{
+	exp := &NfsExport{
 		Path:           expPath,
+		Preset:         "default",
 		AllowedClients: allowedClients,
 		Options:        firstOpts,
 		ReadOnly:       strings.Contains(","+firstOpts+",", ",ro,") || strings.HasPrefix(firstOpts, "ro,") || firstOpts == "ro",
 		Enabled:        true,
 	}
+	populateNfsFieldsFromOptions(exp)
+	return exp
 }
 
 func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
@@ -1362,6 +1429,15 @@ func (m *Manager) SaveNfs(e *NfsExport) error {
 	if err := validate.SharePath(e.Path); err != nil {
 		return fmt.Errorf("invalid export path: %w", err)
 	}
+	if err := validate.ShareComment(e.Comment); err != nil {
+		return fmt.Errorf("invalid comment: %w", err)
+	}
+
+	hasStructuredFields := e.SyncMode != "" || e.SquashMode != "" || e.Security != "" ||
+		e.AnonUid != "" || e.AnonGid != "" || e.SubtreeCheck || e.Crossmnt || e.InsecurePorts || e.Preset != ""
+	if err := normalizeNfsExportEnterprise(e, hasStructuredFields); err != nil {
+		return err
+	}
 
 	if e.AllowedClients == "" && e.AllowedHosts != "" {
 		e.AllowedClients = e.AllowedHosts
@@ -1397,7 +1473,7 @@ func (m *Manager) SaveNfs(e *NfsExport) error {
 	// Normalise options and enforce symmetric ReadOnly consistency (ro <-> rw)
 	e.Options = normalizeNfsOptionsReadOnly(e.Options, e.ReadOnly)
 	e.Path = filepath.ToSlash(filepath.Clean(e.Path))
-	e.Enabled = true
+	e.Enabled = !e.Disabled
 
 	m.mu.Lock()
 	m.nfsExports[e.Path] = e
@@ -1459,38 +1535,51 @@ func (m *Manager) writeNfsExportsLocked() error {
 	sort.Strings(paths)
 	for _, p := range paths {
 		exp := m.nfsExports[p]
-		if exp != nil && exp.Enabled {
-			options := exp.Options
-			if options == "" {
-				if exp.ReadOnly {
-					options = "ro,sync,no_subtree_check,no_root_squash"
-				} else {
-					options = "rw,sync,no_subtree_check,no_root_squash"
-				}
+		if exp == nil {
+			continue
+		}
+		options := exp.Options
+		if options == "" {
+			if exp.ReadOnly {
+				options = "ro,sync,no_subtree_check,no_root_squash"
+			} else {
+				options = "rw,sync,no_subtree_check,no_root_squash"
 			}
-			clients := exp.AllowedClients
-			if clients == "" {
-				clients = exp.AllowedHosts
+		}
+		clients := exp.AllowedClients
+		if clients == "" {
+			clients = exp.AllowedHosts
+		}
+		if clients == "" {
+			clients = "*"
+		}
+		tokens := strings.Fields(clients)
+		if len(tokens) == 0 {
+			tokens = []string{"*"}
+		}
+		var formattedSpecs []string
+		for _, tok := range tokens {
+			if strings.Contains(tok, "(") && strings.HasSuffix(tok, ")") {
+				formattedSpecs = append(formattedSpecs, tok)
+			} else {
+				formattedSpecs = append(formattedSpecs, fmt.Sprintf("%s(%s)", tok, options))
 			}
-			if clients == "" {
-				clients = "*"
+		}
+		exportPath := exp.Path
+		if strings.ContainsAny(exportPath, " \t") {
+			exportPath = fmt.Sprintf("%q", exportPath)
+		}
+		if exp.Preset != "" || exp.Comment != "" {
+			if metaBytes, mErr := json.Marshal(struct {
+				Preset  string `json:"preset,omitempty"`
+				Comment string `json:"comment,omitempty"`
+			}{Preset: exp.Preset, Comment: exp.Comment}); mErr == nil {
+				sb.WriteString(fmt.Sprintf("# nas_nfs_meta %s\n", string(metaBytes)))
 			}
-			tokens := strings.Fields(clients)
-			if len(tokens) == 0 {
-				tokens = []string{"*"}
-			}
-			var formattedSpecs []string
-			for _, tok := range tokens {
-				if strings.Contains(tok, "(") && strings.HasSuffix(tok, ")") {
-					formattedSpecs = append(formattedSpecs, tok)
-				} else {
-					formattedSpecs = append(formattedSpecs, fmt.Sprintf("%s(%s)", tok, options))
-				}
-			}
-			exportPath := exp.Path
-			if strings.ContainsAny(exportPath, " \t") {
-				exportPath = fmt.Sprintf("%q", exportPath)
-			}
+		}
+		if exp.Disabled || !exp.Enabled {
+			sb.WriteString(fmt.Sprintf("# [DISABLED] %s %s\n", exportPath, strings.Join(formattedSpecs, " ")))
+		} else {
 			sb.WriteString(fmt.Sprintf("%s %s\n", exportPath, strings.Join(formattedSpecs, " ")))
 		}
 	}

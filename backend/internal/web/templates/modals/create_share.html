@@ -34,6 +34,17 @@
             <option value="readonly">📖 Read-Only Archive / Media Share</option>
           </select>
         </div>
+
+        <div class="form-group" x-show="shareForm.proto === 'nfs'">
+          <label>NFS Purpose Preset (TrueNAS Standard)</label>
+          <select name="nfs_preset" x-model="shareForm.nfs_preset" :disabled="shareForm.proto !== 'nfs'" @change="applyNfsPreset($event.target.value)">
+            <option value="default">Default Linux / General NFSv4 Export</option>
+            <option value="proxmox">🖥️ Proxmox VE / KVM Datastore (sync + no_root_squash + crossmnt)</option>
+            <option value="kubernetes">☸️ Kubernetes / Docker Volumes (insecure + crossmnt)</option>
+            <option value="media">🎬 High-Throughput Media (async + all_squash)</option>
+            <option value="readonly">📖 Read-Only Archive Export</option>
+          </select>
+        </div>
       </div>
 
       <!-- Contextual Scanner Guidance Banner -->
@@ -82,11 +93,17 @@
         <input type="hidden" name="path" :value="shareForm.path">
       </div>
 
-      <!-- NFS Allowed Clients -->
-      <div class="form-group" x-show="shareForm.proto === 'nfs'">
-        <label>Allowed Client Network / IP (CIDR)</label>
-        <input type="text" name="allowed_clients" x-model="shareForm.allowed_clients" placeholder="e.g. 192.168.1.0/24 or *">
-        <span class="text-dim" style="font-size: 0.72rem;">Examples: <code>*</code> (all hosts), <code>192.168.1.0/24</code> (LAN subnet), or per-host options like <code>192.168.1.10(rw,sync)</code>.</span>
+      <!-- NFS Allowed Clients & Comment -->
+      <div x-show="shareForm.proto === 'nfs'" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem;">
+        <div class="form-group">
+          <label>Allowed Client Network / IP (CIDR)</label>
+          <input type="text" name="allowed_clients" x-model="shareForm.allowed_clients" :disabled="shareForm.proto !== 'nfs'" placeholder="e.g. 192.168.1.0/24 or *">
+          <span class="text-dim" style="font-size: 0.7rem;"><code>*</code>, <code>192.168.2.0/24</code>, or per-host options.</span>
+        </div>
+        <div class="form-group">
+          <label>Description / Comment (Optional)</label>
+          <input type="text" name="nfs_comment" x-model="shareForm.nfs_comment" :disabled="shareForm.proto !== 'nfs'" placeholder="e.g. Proxmox VM Storage">
+        </div>
       </div>
 
       <!-- Access Control Policy -->
@@ -209,6 +226,84 @@
             <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
               <input type="checkbox" x-model="shareForm.veto_files" style="width: auto; margin: 0;">
               <span>Hide/Block OS Clutter (<code>.DS_Store</code>, <code>Thumbs.db</code>, <code>._*</code>)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Enterprise / Advanced NFS Options -->
+      <div x-show="shareForm.proto === 'nfs'" style="margin-bottom: 0.85rem; border: 1px solid var(--pf-border-color); border-radius: 5px; background: rgba(15, 23, 42, 0.35);">
+        <input type="hidden" name="nfs_enabled" :value="shareForm.nfs_enabled ? 'true' : 'false'" :disabled="shareForm.proto !== 'nfs'">
+        <input type="hidden" name="subtree_check" :value="shareForm.subtree_check ? 'true' : 'false'" :disabled="shareForm.proto !== 'nfs'">
+        <input type="hidden" name="crossmnt" :value="shareForm.crossmnt ? 'true' : 'false'" :disabled="shareForm.proto !== 'nfs'">
+        <input type="hidden" name="insecure_ports" :value="shareForm.insecure_ports ? 'true' : 'false'" :disabled="shareForm.proto !== 'nfs'">
+
+        <button type="button" @click="showNfsAdvanced = !showNfsAdvanced"
+                style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 0.55rem 0.8rem; background: none; border: none; color: #cbd5e1; font-size: 0.8rem; font-weight: 600; cursor: pointer; text-align: left;">
+          <span>⚙️ Advanced NFS Options (Maproot/Mapall Squash, Sync/Async, Security &amp; Ports)</span>
+          <span class="font-mono text-dim" x-text="showNfsAdvanced ? '▲ Hide' : '▼ Show'"></span>
+        </button>
+
+        <div x-show="showNfsAdvanced" x-cloak style="padding: 0.75rem 0.8rem; border-top: 1px solid var(--pf-border-color);">
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem;">
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+              <label>User Mapping / Squash (Maproot &amp; Mapall)</label>
+              <select name="squash_mode" x-model="shareForm.squash_mode" :disabled="shareForm.proto !== 'nfs'">
+                <option value="no_root_squash">no_root_squash (Maproot = root · Proxmox/VM Standard)</option>
+                <option value="root_squash">root_squash (Map remote root → nobody)</option>
+                <option value="all_squash">all_squash (Mapall users → Anon UID/GID)</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+              <label>Write Commit Mode</label>
+              <select name="sync_mode" x-model="shareForm.sync_mode" :disabled="shareForm.proto !== 'nfs'">
+                <option value="sync">sync (Safe ZFS ZIL Commit — Standard)</option>
+                <option value="async">async (High Throughput — Media/Scratch)</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+              <label>Security Flavor (<code>sec=</code>)</label>
+              <select name="security" x-model="shareForm.security" :disabled="shareForm.proto !== 'nfs'">
+                <option value="sys">AUTH_SYS (sec=sys · Standard LAN)</option>
+                <option value="krb5">Kerberos 5 Authentication (sec=krb5)</option>
+                <option value="krb5i">Kerberos 5 Integrity (sec=krb5i)</option>
+                <option value="krb5p">Kerberos 5 Privacy / Encrypted (sec=krb5p)</option>
+              </select>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+              <div class="form-group" style="margin-bottom: 0.5rem;">
+                <label>Anon UID (Mapall)</label>
+                <input type="text" name="anon_uid" x-model="shareForm.anon_uid" :disabled="shareForm.proto !== 'nfs'" placeholder="65534">
+              </div>
+              <div class="form-group" style="margin-bottom: 0.5rem;">
+                <label>Anon GID (Mapall)</label>
+                <input type="text" name="anon_gid" x-model="shareForm.anon_gid" :disabled="shareForm.proto !== 'nfs'" placeholder="65534">
+              </div>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.5rem; margin-top: 0.35rem;">
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="checkbox" x-model="shareForm.nfs_enabled" style="width: auto; margin: 0;">
+              <span>Export Enabled</span>
+            </label>
+
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="checkbox" x-model="shareForm.crossmnt" style="width: auto; margin: 0;">
+              <span>Cross Child Datasets (<code>crossmnt</code>)</span>
+            </label>
+
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="checkbox" x-model="shareForm.insecure_ports" style="width: auto; margin: 0;">
+              <span>Allow Ports &gt; 1024 (<code>insecure</code> — macOS/K8s)</span>
+            </label>
+
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="checkbox" x-model="shareForm.subtree_check" style="width: auto; margin: 0;">
+              <span>Enable <code>subtree_check</code> (Default: off)</span>
             </label>
           </div>
         </div>

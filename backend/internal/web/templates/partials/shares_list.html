@@ -1,4 +1,4 @@
-<div id="shares-container" hx-get="/ui/partials/shares" hx-trigger="every 8s [currentTab === 'shares' && !smbGlobalOpen && !openShareModal && !document.hidden], nasRefresh, shareUpdate from:body, datasetUpdate from:body, poolUpdate from:body, userUpdate from:body" hx-swap="outerHTML">
+<div id="shares-container" hx-get="/ui/partials/shares" hx-trigger="every 8s [currentTab === 'shares' && !smbGlobalOpen && !nfsGlobalOpen && !openShareModal && !document.hidden], nasRefresh, shareUpdate from:body, datasetUpdate from:body, poolUpdate from:body, userUpdate from:body" hx-swap="outerHTML">
 
   {{$wg := "WORKGROUP"}}
   {{$nb := ""}}
@@ -327,13 +327,124 @@
     </div>
   </div>
 
-  <!-- 2. NFSv4 Exports Table -->
+  <!-- 2. Global NFS Service Settings & NFSv4 Exports Table -->
+  {{$nfsV3 := true}}
+  {{$nfsV4 := true}}
+  {{$nfsV41 := true}}
+  {{$nfsV42 := true}}
+  {{$nfsThreads := 8}}
+  {{$nfsUdp := false}}
+  {{$nfsGids := true}}
+  {{$nfsBind := ""}}
+  {{if .NfsGlobal}}
+    {{$nfsV3 = .NfsGlobal.EnableV3}}
+    {{$nfsV4 = .NfsGlobal.EnableV4}}
+    {{$nfsV41 = .NfsGlobal.EnableV41}}
+    {{$nfsV42 = .NfsGlobal.EnableV42}}
+    {{if gt .NfsGlobal.Threads 0}}{{$nfsThreads = .NfsGlobal.Threads}}{{end}}
+    {{$nfsUdp = .NfsGlobal.UdpEnabled}}
+    {{$nfsGids = .NfsGlobal.ManageGids}}
+    {{$nfsBind = .NfsGlobal.BindIP}}
+  {{end}}
+
+  <div class="table-card" style="margin-bottom: 1.25rem;">
+    <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.65rem;">
+      <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+        <span class="toolbar-title">NFS Service Settings (Kernel Server)</span>
+        <span class="badge font-mono" style="background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.32); font-size: 0.72rem; padding: 2px 7px;">
+          {{if $nfsV4}}NFSv4{{if $nfsV42}}.2{{else if $nfsV41}}.1{{end}}{{end}}{{if and $nfsV3 $nfsV4}} + {{end}}{{if $nfsV3}}NFSv3{{end}}
+        </span>
+        <span class="badge font-mono" style="background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); font-size: 0.72rem; padding: 2px 7px;">
+          {{$nfsThreads}} Threads
+        </span>
+        {{if $nfsGids}}
+        <span class="badge font-mono" style="background: rgba(16,185,129,0.14); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.28); font-size: 0.72rem; padding: 2px 7px;">
+          &gt;16 Groups (manage-gids)
+        </span>
+        {{end}}
+        {{if $nfsBind}}
+        <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.32); font-size: 0.72rem; padding: 2px 7px;">
+          Bind: {{$nfsBind}}
+        </span>
+        {{end}}
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="btn btn-secondary btn-sm" @click="nfsGlobalOpen = !nfsGlobalOpen">
+          <span x-text="nfsGlobalOpen ? '▲ Close NFS Settings' : '⚙️ Configure NFSv3/v4 &amp; Threads'">⚙️ Configure NFSv3/v4 &amp; Threads</span>
+        </button>
+      </div>
+    </div>
+
+    <div x-show="nfsGlobalOpen" x-cloak style="padding: 1rem 1.15rem; border-top: 1px solid var(--pf-border-color); background: rgba(15, 23, 42, 0.35);">
+      <form hx-post="/ui/actions/shares/nfs/config" hx-target="#shares-container" hx-swap="outerHTML"
+            @htmx:after-request="if (event.target === $el) { const res = window.nasTriggerHasError ? window.nasTriggerHasError(event.detail.xhr) : { hasError: false }; if (event.detail.successful && !res.hasError) { nfsGlobalOpen = false; } }">
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem;">
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>NFS Server Threads (<code>nfsd</code>)</label>
+            <input type="number" name="threads" value="{{$nfsThreads}}" min="1" max="128" required>
+            <span class="text-dim" style="font-size: 0.69rem;">8–32 threads recommended for Proxmox/K8s multi-client workloads.</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>Bind IP Address (Optional)</label>
+            <input type="text" name="bind_ip" value="{{$nfsBind}}" placeholder="Empty = All Interfaces (0.0.0.0)">
+            <span class="text-dim" style="font-size: 0.69rem;">Restrict NFS daemon to a dedicated storage VLAN IP.</span>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.6rem; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(148,163,184,0.15);">
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="enable_v4" value="false">
+            <input type="checkbox" name="enable_v4" value="true" {{if $nfsV4}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Enable NFSv4</strong> (Standard)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="enable_v41" value="false">
+            <input type="checkbox" name="enable_v41" value="true" {{if $nfsV41}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>NFSv4.1 Sessions</strong></span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="enable_v42" value="false">
+            <input type="checkbox" name="enable_v42" value="true" {{if $nfsV42}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>NFSv4.2</strong> (Server-side copy / sparse)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="enable_v3" value="false">
+            <input type="checkbox" name="enable_v3" value="true" {{if $nfsV3}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Enable NFSv3</strong> (Legacy / ESXi)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="manage_gids" value="false">
+            <input type="checkbox" name="manage_gids" value="true" {{if $nfsGids}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Support &gt;16 Groups</strong> (<code>manage-gids</code>)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="udp_enabled" value="false">
+            <input type="checkbox" name="udp_enabled" value="true" {{if $nfsUdp}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Enable UDP</strong> (Legacy NFSv3 only)</span>
+          </label>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.95rem;">
+          <button type="button" class="btn btn-secondary btn-sm" @click="nfsGlobalOpen = false">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save NFS Service Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="table-card">
     <div class="table-toolbar">
       <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
         <span class="toolbar-title">NFS Exports (Linux, Proxmox &amp; Kubernetes)</span>
         <span class="badge font-mono" style="background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.3); font-size: 0.72rem; padding: 1px 6px;">
-          {{len .NfsExports}} Active
+          {{len .NfsExports}} Configured
         </span>
       </div>
       <div class="toolbar-actions">
@@ -345,8 +456,8 @@
       <thead>
         <tr>
           <th>Export Path</th>
-          <th>Target Dataset / Mountpoint</th>
-          <th>Access / Permissions</th>
+          <th>Profile &amp; Kernel Options</th>
+          <th>Access / Squash</th>
           <th>Allowed Clients / Subnets</th>
           <th>Status</th>
           <th class="col-actions">Actions</th>
@@ -363,16 +474,48 @@
         {{range $n := .NfsExports}}
         <tr>
           <td>
-            <div style="display: flex; align-items: center; gap: 0.5rem;">
-              <span class="badge-status amber" style="font-size: 0.68rem;">NFSv4</span>
+            <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+              <span class="badge-status amber" style="font-size: 0.68rem;">NFS</span>
               <strong class="font-mono text-white">{{$n.Path}}</strong>
+              {{if eq $n.Preset "proxmox"}}
+              <span class="badge font-mono" style="background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.34); padding: 1px 6px; border-radius: 3px; font-size: 0.68rem;">🖥️ Proxmox</span>
+              {{else if eq $n.Preset "kubernetes"}}
+              <span class="badge font-mono" style="background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(59,130,246,0.35); padding: 1px 6px; border-radius: 3px; font-size: 0.68rem;">☸️ K8s</span>
+              {{else if eq $n.Preset "media"}}
+              <span class="badge font-mono" style="background: rgba(168,85,247,0.18); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.35); padding: 1px 6px; border-radius: 3px; font-size: 0.68rem;">🎬 Media</span>
+              {{end}}
+            </div>
+            {{if $n.Comment}}
+            <div class="font-mono text-dim" style="font-size: 0.7rem; margin-top: 0.15rem;">{{$n.Comment}}</div>
+            {{end}}
+          </td>
+          <td>
+            <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+              <span class="badge font-mono" style="background: rgba(148,163,184,0.12); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.24); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;">
+                {{if $n.SyncMode}}{{$n.SyncMode}}{{else}}sync{{end}}
+              </span>
+              {{if $n.Crossmnt}}
+              <span class="badge font-mono" style="background: rgba(14,165,233,0.15); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;">crossmnt</span>
+              {{end}}
+              {{if $n.InsecurePorts}}
+              <span class="badge font-mono" style="background: rgba(245,158,11,0.14); color: #fcd34d; border: 1px solid rgba(245,158,11,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;">insecure</span>
+              {{end}}
+              {{if and $n.Security (ne $n.Security "sys")}}
+              <span class="badge font-mono" style="background: rgba(16,185,129,0.15); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;">sec={{$n.Security}}</span>
+              {{end}}
             </div>
           </td>
-          <td><span class="font-mono text-dim">{{$n.Path}}</span></td>
           <td>
-            <span class="badge-status {{if $n.ReadOnly}}slate{{else}}green{{end}}">
-              {{if $n.ReadOnly}}Read-Only{{else}}Read / Write{{end}}
-            </span>
+            <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+              <span class="badge-status {{if $n.ReadOnly}}slate{{else}}green{{end}}">
+                {{if $n.ReadOnly}}Read-Only{{else}}Read / Write{{end}}
+              </span>
+              {{if $n.SquashMode}}
+              <span class="badge font-mono" style="background: rgba(148,163,184,0.12); color: #94a3b8; border: 1px solid rgba(148,163,184,0.24); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;">
+                {{$n.SquashMode}}
+              </span>
+              {{end}}
+            </div>
           </td>
           <td>
             <span class="badge font-mono"
@@ -380,19 +523,42 @@
               🖥️ {{if $n.AllowedClients}}{{$n.AllowedClients}}{{else}}*{{end}}
             </span>
           </td>
-          <td><span class="badge-status green">Active</span></td>
+          <td>
+            {{if $n.Disabled}}
+            <span class="badge-status slate">Disabled</span>
+            {{else}}
+            <span class="badge-status green">Active</span>
+            {{end}}
+          </td>
           <td class="col-actions">
             <div style="display: flex; gap: 0.35rem; justify-content: flex-end; flex-wrap: wrap;">
               <button type="button" class="btn btn-secondary btn-sm"
                 data-path="{{$n.Path}}"
                 data-readonly="{{$n.ReadOnly}}"
                 data-clients="{{$n.AllowedClients}}"
-                @click="openEditNfsShare($el.dataset.path, $el.dataset.readonly === 'true', $el.dataset.clients)">Edit</button>
+                data-nfs-preset="{{$n.Preset}}"
+                data-nfs-comment="{{$n.Comment}}"
+                data-sync-mode="{{$n.SyncMode}}"
+                data-squash-mode="{{$n.SquashMode}}"
+                data-security="{{$n.Security}}"
+                data-anon-uid="{{$n.AnonUid}}"
+                data-anon-gid="{{$n.AnonGid}}"
+                data-subtree="{{$n.SubtreeCheck}}"
+                data-crossmnt="{{$n.Crossmnt}}"
+                data-insecure="{{$n.InsecurePorts}}"
+                data-disabled="{{$n.Disabled}}"
+                @click="openEditNfsShare($el.dataset.path, $el.dataset.readonly === 'true', $el.dataset.clients, $el.dataset)">Edit</button>
+              <button type="button" class="btn btn-secondary btn-sm"
+                hx-post="/ui/actions/shares/nfs/toggle?path={{urlquery $n.Path}}"
+                hx-target="#shares-container"
+                hx-swap="outerHTML">
+                {{if $n.Disabled}}Enable{{else}}Disable{{end}}
+              </button>
               <button type="button" class="btn btn-secondary btn-sm"
                 hx-post="/ui/actions/shares/nfs/fix-permissions?path={{urlquery $n.Path}}"
                 hx-target="#shares-container"
                 hx-swap="outerHTML"
-                title="Fix folder ownership and permissions (nasusers / 2777 / a+rwX)">Fix Permissions</button>
+                title="Fix folder ownership and permissions (nasusers / 2777 / a+rwX)">Fix Perms</button>
               <button type="button" class="btn btn-danger btn-sm" hx-delete="/ui/actions/shares/nfs?path={{urlquery $n.Path}}"
                 hx-confirm="Remove NFS export '{{$n.Path}}'?" hx-target="#shares-container"
                 hx-swap="outerHTML">Delete</button>

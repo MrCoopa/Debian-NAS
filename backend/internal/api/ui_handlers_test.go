@@ -1981,6 +1981,59 @@ func TestUI_EnterpriseSmbServiceAndShareLifecycle(t *testing.T) {
 	if colRR.Code != http.StatusOK || !strings.Contains(colRR.Body.String(), `"column_count":4`) {
 		t.Fatalf("expected column_count=4, got %d %s", colRR.Code, colRR.Body.String())
 	}
+
+	// 5. Enterprise NFS Service Settings & NFS Export Lifecycle
+	nfsCfgForm := url.Values{
+		"enable_v3":   {"false", "true"},
+		"enable_v4":   {"false", "true"},
+		"enable_v41":  {"false", "true"},
+		"enable_v42":  {"false", "true"},
+		"threads":     {"16"},
+		"manage_gids": {"false", "true"},
+		"udp_enabled": {"false"},
+		"bind_ip":     {"192.168.2.199"},
+	}
+	nfsCfgReq := httptest.NewRequest("POST", "/ui/actions/shares/nfs/config", strings.NewReader(nfsCfgForm.Encode()))
+	nfsCfgReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	nfsCfgRR := httptest.NewRecorder()
+	handler.ServeHTTP(nfsCfgRR, nfsCfgReq)
+	if nfsCfgRR.Code != http.StatusOK || !strings.Contains(nfsCfgRR.Body.String(), "16 Threads") || !strings.Contains(nfsCfgRR.Body.String(), "Bind: 192.168.2.199") {
+		t.Fatalf("POST /ui/actions/shares/nfs/config failed: status=%d", nfsCfgRR.Code)
+	}
+
+	nfsForm := url.Values{
+		"proto":           {"nfs"},
+		"nfs_preset":      {"proxmox"},
+		"path":            {"/mnt/DATA/PVEStorage"},
+		"nfs_comment":     {"Proxmox Cluster Datastore"},
+		"allowed_clients": {"192.168.2.0/24"},
+		"access":          {"restricted"},
+		"sync_mode":       {"sync"},
+		"squash_mode":     {"all_squash"},
+		"security":        {"krb5p"},
+		"anon_uid":        {"1000"},
+		"anon_gid":        {"1000"},
+		"crossmnt":        {"false", "true"},
+		"insecure_ports":  {"false", "true"},
+		"nfs_enabled":     {"true"},
+	}
+	nfsSaveReq := httptest.NewRequest("POST", "/ui/actions/shares/save", strings.NewReader(nfsForm.Encode()))
+	nfsSaveReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	nfsSaveRR := httptest.NewRecorder()
+	handler.ServeHTTP(nfsSaveRR, nfsSaveReq)
+	nfsBody := nfsSaveRR.Body.String()
+	for _, want := range []string{"/mnt/DATA/PVEStorage", "🖥️ Proxmox", "crossmnt", "insecure", "sec=krb5p", "all_squash"} {
+		if !strings.Contains(nfsBody, want) {
+			t.Errorf("expected %q in rendered NFS shares table, got:\n%s", want, nfsBody)
+		}
+	}
+
+	nfsTogReq := httptest.NewRequest("POST", "/ui/actions/shares/nfs/toggle?path=/mnt/DATA/PVEStorage", nil)
+	nfsTogRR := httptest.NewRecorder()
+	handler.ServeHTTP(nfsTogRR, nfsTogReq)
+	if nfsTogRR.Code != http.StatusOK || !strings.Contains(nfsTogRR.Body.String(), ">Disabled<") {
+		t.Fatalf("expected Disabled badge after NFS toggle, got status=%d", nfsTogRR.Code)
+	}
 }
 
 

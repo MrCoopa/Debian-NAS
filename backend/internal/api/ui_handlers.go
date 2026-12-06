@@ -76,6 +76,7 @@ type ViewData struct {
 	ImportablePools  []*zfs.ImportablePool
 	Datasets         []*zfs.Dataset
 	SmbGlobal        shares.SmbGlobalConfig
+	NfsGlobal        shares.NfsGlobalConfig
 	SmbShares        []*shares.SmbShare
 	NfsExports       []*shares.NfsExport
 	Users            []shares.StorageUser
@@ -316,10 +317,12 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 	}
 
 	var smbGlobal shares.SmbGlobalConfig
+	var nfsGlobal shares.NfsGlobalConfig
 	var smbShares []*shares.SmbShare
 	var nfsExports []*shares.NfsExport
 	if s.shares != nil {
 		smbGlobal = s.shares.GetSmbGlobalConfig()
+		nfsGlobal = s.shares.GetNfsGlobalConfig()
 		if mask.shares {
 			smbShares, _ = s.shares.ListSmb()
 			nfsExports, _ = s.shares.ListNfs()
@@ -365,6 +368,7 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 		ImportablePools: importablePools,
 		Datasets:        datasets,
 		SmbGlobal:       smbGlobal,
+		NfsGlobal:       nfsGlobal,
 		SmbShares:       smbShares,
 		NfsExports:      nfsExports,
 		Users:           users,
@@ -1335,18 +1339,110 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 
 	if proto == "nfs" {
 		origPath := strings.TrimSpace(r.FormValue("orig_path"))
+		parseNfsBool := func(key string, fallback bool) bool {
+			vals, ok := r.Form[key]
+			if !ok || len(vals) == 0 {
+				return fallback
+			}
+			v := strings.ToLower(strings.TrimSpace(vals[len(vals)-1]))
+			return v == "true" || v == "on" || v == "1" || v == "yes"
+		}
+
+		lookupPath := path
+		if origPath != "" {
+			lookupPath = origPath
+		}
+		var existingNfs *shares.NfsExport
+		if exList, err := s.shares.ListNfs(); err == nil {
+			for _, ex := range exList {
+				if ex != nil && ex.Path == lookupPath {
+					existingNfs = ex
+					break
+				}
+			}
+		}
 
 		isReadOnly := (access == "readonly")
-		opts := "rw,sync,no_subtree_check,no_root_squash"
-		if isReadOnly {
-			opts = "ro,sync,no_subtree_check,no_root_squash"
+		preset := strings.TrimSpace(r.FormValue("nfs_preset"))
+		if _, hasP := r.Form["nfs_preset"]; !hasP && existingNfs != nil {
+			preset = existingNfs.Preset
 		}
+		if preset == "readonly" {
+			isReadOnly = true
+		}
+
+		syncMode := strings.TrimSpace(r.FormValue("sync_mode"))
+		if _, hasSM := r.Form["sync_mode"]; !hasSM && existingNfs != nil {
+			syncMode = existingNfs.SyncMode
+		}
+		if syncMode == "" {
+			syncMode = "sync"
+		}
+
+		squashMode := strings.TrimSpace(r.FormValue("squash_mode"))
+		if _, hasSq := r.Form["squash_mode"]; !hasSq && existingNfs != nil {
+			squashMode = existingNfs.SquashMode
+		}
+		if squashMode == "" {
+			squashMode = "no_root_squash"
+		}
+
+		security := strings.TrimSpace(r.FormValue("security"))
+		if _, hasSec := r.Form["security"]; !hasSec && existingNfs != nil {
+			security = existingNfs.Security
+		}
+		if security == "" {
+			security = "sys"
+		}
+
+		anonUid := strings.TrimSpace(r.FormValue("anon_uid"))
+		if _, hasAU := r.Form["anon_uid"]; !hasAU && existingNfs != nil {
+			anonUid = existingNfs.AnonUid
+		}
+		anonGid := strings.TrimSpace(r.FormValue("anon_gid"))
+		if _, hasAG := r.Form["anon_gid"]; !hasAG && existingNfs != nil {
+			anonGid = existingNfs.AnonGid
+		}
+
+		nfsComment := strings.TrimSpace(r.FormValue("nfs_comment"))
+		if _, hasNC := r.Form["nfs_comment"]; !hasNC && existingNfs != nil {
+			nfsComment = existingNfs.Comment
+		}
+
+		defSubtree := false
+		defCrossmnt := false
+		defInsecure := false
+		defDisabled := false
+		if existingNfs != nil {
+			defSubtree = existingNfs.SubtreeCheck
+			defCrossmnt = existingNfs.Crossmnt
+			defInsecure = existingNfs.InsecurePorts
+			defDisabled = existingNfs.Disabled
+		}
+		subtreeCheck := parseNfsBool("subtree_check", defSubtree)
+		crossmnt := parseNfsBool("crossmnt", defCrossmnt)
+		insecurePorts := parseNfsBool("insecure_ports", defInsecure)
+		disabled := defDisabled
+		if _, hasEn := r.Form["nfs_enabled"]; hasEn {
+			disabled = !parseNfsBool("nfs_enabled", !defDisabled)
+		}
+
 		exp := &shares.NfsExport{
 			Path:           path,
+			Comment:        nfsComment,
+			Preset:         preset,
 			AllowedClients: allowedClients,
-			Options:        opts,
+			SyncMode:       syncMode,
+			SquashMode:     squashMode,
+			SubtreeCheck:   subtreeCheck,
+			Security:       security,
+			AnonUid:        anonUid,
+			AnonGid:        anonGid,
+			Crossmnt:       crossmnt,
+			InsecurePorts:  insecurePorts,
 			ReadOnly:       isReadOnly,
-			Enabled:        true,
+			Disabled:       disabled,
+			Enabled:        !disabled,
 		}
 		if err := s.shares.SaveNfs(exp); err != nil {
 			s.setHXTrigger(w, "Error saving NFS export: "+err.Error(), "error")
@@ -1599,6 +1695,100 @@ func (s *Server) handleUIActionToggleSmbShare(w http.ResponseWriter, r *http.Req
 			stateLabel = "disabled"
 		}
 		s.setHXTrigger(w, fmt.Sprintf("SMB share '%s' %s", name, stateLabel), "success", "shareUpdate")
+	}
+	s.handleUIPartialShares(w, r)
+}
+
+func (s *Server) handleUIActionSaveNfsGlobalConfig(w http.ResponseWriter, r *http.Request) {
+	if s.shares == nil {
+		s.setHXTrigger(w, "Shares manager not initialized", "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	_ = r.ParseForm()
+	parseFormBool := func(key string, fallback bool) bool {
+		vals, ok := r.Form[key]
+		if !ok || len(vals) == 0 {
+			return fallback
+		}
+		v := strings.ToLower(strings.TrimSpace(vals[len(vals)-1]))
+		return v == "true" || v == "on" || v == "1" || v == "yes"
+	}
+
+	cur := s.shares.GetNfsGlobalConfig()
+	threads := cur.Threads
+	if tStr := strings.TrimSpace(r.FormValue("threads")); tStr != "" {
+		if parsed, err := strconv.Atoi(tStr); err == nil {
+			threads = parsed
+		} else {
+			s.setHXTrigger(w, "Invalid NFS threads count", "error")
+			s.handleUIPartialShares(w, r)
+			return
+		}
+	}
+
+	cfg := shares.NfsGlobalConfig{
+		EnableV3:   parseFormBool("enable_v3", cur.EnableV3),
+		EnableV4:   parseFormBool("enable_v4", cur.EnableV4),
+		EnableV41:  parseFormBool("enable_v41", cur.EnableV41),
+		EnableV42:  parseFormBool("enable_v42", cur.EnableV42),
+		Threads:    threads,
+		UdpEnabled: parseFormBool("udp_enabled", cur.UdpEnabled),
+		ManageGids: parseFormBool("manage_gids", cur.ManageGids),
+		BindIP:     strings.TrimSpace(r.FormValue("bind_ip")),
+	}
+
+	saved, err := s.shares.SaveNfsGlobalConfig(cfg)
+	if err != nil {
+		s.setHXTrigger(w, "Error saving NFS service settings: "+err.Error(), "error")
+	} else {
+		msg := fmt.Sprintf("NFS Service updated (NFSv3=%v, NFSv4=%v, Threads=%d)", saved.EnableV3, saved.EnableV4, saved.Threads)
+		s.recordEvent(msg, "success", "shareUpdate")
+		s.setHXTrigger(w, msg, "success", "shareUpdate")
+	}
+	s.handleUIPartialShares(w, r)
+}
+
+func (s *Server) handleUIActionToggleNfsExport(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	path := strings.TrimSpace(r.URL.Query().Get("path"))
+	if path == "" {
+		path = strings.TrimSpace(r.FormValue("path"))
+	}
+	if path == "" {
+		s.setHXTrigger(w, "NFS export path is required", "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	list, err := s.shares.ListNfs()
+	if err != nil {
+		s.setHXTrigger(w, "Failed reading NFS exports: "+err.Error(), "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	var target *shares.NfsExport
+	for _, item := range list {
+		if item != nil && item.Path == path {
+			cp := *item
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		s.setHXTrigger(w, fmt.Sprintf("NFS export '%s' not found", path), "error")
+		s.handleUIPartialShares(w, r)
+		return
+	}
+	target.Disabled = !target.Disabled
+	target.Enabled = !target.Disabled
+	if err := s.shares.SaveNfs(target); err != nil {
+		s.setHXTrigger(w, "Error updating NFS export state: "+err.Error(), "error")
+	} else {
+		stateLabel := "enabled"
+		if target.Disabled {
+			stateLabel = "disabled"
+		}
+		s.setHXTrigger(w, fmt.Sprintf("NFS export '%s' %s", path, stateLabel), "success", "shareUpdate")
 	}
 	s.handleUIPartialShares(w, r)
 }

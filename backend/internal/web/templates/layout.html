@@ -213,7 +213,9 @@
         isEditingShare: false,
         shareCustomPathMode: false,
         showSmbAdvanced: false,
+        showNfsAdvanced: false,
         smbGlobalOpen: false,
+        nfsGlobalOpen: false,
         shareFormError: '',
         shareForm: {
           name: '', origName: '', path: '', origPath: '', comment: '',
@@ -221,7 +223,49 @@
           allowed_clients: '*', users: [], ro_users: [],
           browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false,
           smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
-          perm_mode: '0664:2775', enabled: true
+          perm_mode: '0664:2775', enabled: true,
+          nfs_preset: 'default', nfs_comment: '', sync_mode: 'sync', squash_mode: 'no_root_squash',
+          security: 'sys', anon_uid: '', anon_gid: '', subtree_check: false,
+          crossmnt: false, insecure_ports: false, nfs_enabled: true
+        },
+        applyNfsPreset(preset) {
+          this.shareForm.nfs_preset = preset || 'default';
+          if (preset === 'proxmox') {
+            this.shareForm.access = 'restricted';
+            this.shareForm.sync_mode = 'sync';
+            this.shareForm.squash_mode = 'no_root_squash';
+            this.shareForm.crossmnt = true;
+            this.shareForm.insecure_ports = false;
+            this.shareForm.security = 'sys';
+            this.showNfsAdvanced = true;
+          } else if (preset === 'kubernetes') {
+            this.shareForm.access = 'restricted';
+            this.shareForm.sync_mode = 'sync';
+            this.shareForm.squash_mode = 'no_root_squash';
+            this.shareForm.crossmnt = true;
+            this.shareForm.insecure_ports = true;
+            this.shareForm.security = 'sys';
+            this.showNfsAdvanced = true;
+          } else if (preset === 'media') {
+            this.shareForm.access = 'restricted';
+            this.shareForm.sync_mode = 'async';
+            this.shareForm.squash_mode = 'all_squash';
+            this.shareForm.anon_uid = this.shareForm.anon_uid || '65534';
+            this.shareForm.anon_gid = this.shareForm.anon_gid || '65534';
+            this.shareForm.insecure_ports = true;
+            this.showNfsAdvanced = true;
+          } else if (preset === 'readonly') {
+            this.shareForm.access = 'readonly';
+            this.shareForm.sync_mode = 'sync';
+            this.shareForm.squash_mode = 'root_squash';
+          } else {
+            if (this.shareForm.access === 'readonly') this.shareForm.access = 'restricted';
+            this.shareForm.sync_mode = 'sync';
+            this.shareForm.squash_mode = 'no_root_squash';
+            this.shareForm.security = 'sys';
+            this.shareForm.crossmnt = false;
+            this.shareForm.insecure_ports = false;
+          }
         },
         applySmbGlobalScannerPreset(btnEl) {
           const form = btnEl && btnEl.closest ? btnEl.closest('form') : null;
@@ -617,6 +661,7 @@
           this.isEditingShare = false;
           this.shareFormError = '';
           this.showSmbAdvanced = false;
+          this.showNfsAdvanced = false;
           const targetPath = path || '';
           this.shareForm = {
             name: name || '', origName: '', path: targetPath, origPath: '', comment: '',
@@ -624,7 +669,10 @@
             allowed_clients: '*', users: [], ro_users: [],
             browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false,
             smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
-            perm_mode: '0664:2775', enabled: true
+            perm_mode: '0664:2775', enabled: true,
+            nfs_preset: 'default', nfs_comment: '', sync_mode: 'sync', squash_mode: 'no_root_squash',
+            security: 'sys', anon_uid: '', anon_gid: '', subtree_check: false,
+            crossmnt: false, insecure_ports: false, nfs_enabled: true
           };
           this.openShareModal = true;
           this.triggerHtmxRefresh('refreshShareDatasets');
@@ -708,10 +756,25 @@
             this.shareCustomPathMode = window.nasSyncSharePathMode ? window.nasSyncSharePathMode(path) : false;
           });
         },
-        openEditNfsShare(path, readOnly, allowedClients) {
+        openEditNfsShare(path, readOnly, allowedClients, ds) {
           this.isEditingShare = true;
           this.shareFormError = '';
           this.showSmbAdvanced = false;
+          const nfsPreset = (ds && ds.nfsPreset) ? ds.nfsPreset : (readOnly ? 'readonly' : 'default');
+          const nfsComment = (ds && ds.nfsComment) ? ds.nfsComment : '';
+          const syncMode = (ds && ds.syncMode) ? ds.syncMode : 'sync';
+          const squashMode = (ds && ds.squashMode) ? ds.squashMode : 'no_root_squash';
+          const security = (ds && ds.security) ? ds.security : 'sys';
+          const anonUid = (ds && ds.anonUid) ? ds.anonUid : '';
+          const anonGid = (ds && ds.anonGid) ? ds.anonGid : '';
+          const subtree = Boolean(ds && ds.subtree === 'true');
+          const crossmnt = Boolean(ds && ds.crossmnt === 'true');
+          const insecure = Boolean(ds && ds.insecure === 'true');
+          const nfsEnabled = !(ds && ds.disabled === 'true');
+          this.showNfsAdvanced = Boolean(
+            nfsPreset !== 'default' || syncMode !== 'sync' || squashMode !== 'no_root_squash' ||
+            security !== 'sys' || anonUid || anonGid || subtree || crossmnt || insecure || !nfsEnabled
+          );
           this.shareForm = {
             name: path || '',
             origName: path || '',
@@ -734,7 +797,18 @@
             hosts_deny: '',
             force_user: '',
             perm_mode: '0664:2775',
-            enabled: true
+            enabled: true,
+            nfs_preset: nfsPreset,
+            nfs_comment: nfsComment,
+            sync_mode: syncMode,
+            squash_mode: squashMode,
+            security: security,
+            anon_uid: anonUid,
+            anon_gid: anonGid,
+            subtree_check: subtree,
+            crossmnt: crossmnt,
+            insecure_ports: insecure,
+            nfs_enabled: nfsEnabled
           };
           this.openShareModal = true;
           this.triggerHtmxRefresh('refreshShareDatasets');

@@ -227,6 +227,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/shares/smb", s.handleListSmb)
 	mux.HandleFunc("POST /api/v1/shares/smb", s.handleSaveSmb)
 	mux.HandleFunc("DELETE /api/v1/shares/smb", s.handleDeleteSmb)
+	mux.HandleFunc("GET /api/v1/shares/nfs/config", s.handleGetNfsGlobalConfig)
+	mux.HandleFunc("POST /api/v1/shares/nfs/config", s.handleSaveNfsGlobalConfig)
 	mux.HandleFunc("GET /api/v1/shares/nfs", s.handleListNfs)
 	mux.HandleFunc("POST /api/v1/shares/nfs", s.handleSaveNfs)
 	mux.HandleFunc("DELETE /api/v1/shares/nfs", s.handleDeleteNfs)
@@ -308,6 +310,8 @@ func (s *Server) Routes() http.Handler {
 
 		mux.HandleFunc("POST /ui/actions/shares/smb/config", s.handleUIActionSaveSmbGlobalConfig)
 		mux.HandleFunc("POST /ui/actions/shares/smb/toggle", s.handleUIActionToggleSmbShare)
+		mux.HandleFunc("POST /ui/actions/shares/nfs/config", s.handleUIActionSaveNfsGlobalConfig)
+		mux.HandleFunc("POST /ui/actions/shares/nfs/toggle", s.handleUIActionToggleNfsExport)
 		mux.HandleFunc("POST /ui/actions/shares/save", s.handleUIActionSaveSmb)
 		mux.HandleFunc("POST /ui/actions/shares/smb", s.handleUIActionSaveSmb)
 		mux.HandleFunc("DELETE /ui/actions/shares/smb", s.handleUIActionDeleteSmb)
@@ -2017,6 +2021,33 @@ func (s *Server) handleDeleteSmb(w http.ResponseWriter, r *http.Request) {
 	s.jsonResponse(w, http.StatusOK, map[string]string{"status": "deleted", "name": name})
 }
 
+func (s *Server) handleGetNfsGlobalConfig(w http.ResponseWriter, r *http.Request) {
+	if s.shares == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Shares manager not initialized")
+		return
+	}
+	s.jsonResponse(w, http.StatusOK, s.shares.GetNfsGlobalConfig())
+}
+
+func (s *Server) handleSaveNfsGlobalConfig(w http.ResponseWriter, r *http.Request) {
+	if s.shares == nil {
+		s.errorResponse(w, http.StatusInternalServerError, "Shares manager not initialized")
+		return
+	}
+	var req shares.NfsGlobalConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.errorResponse(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	saved, err := s.shares.SaveNfsGlobalConfig(req)
+	if err != nil {
+		s.errorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.recordEvent(fmt.Sprintf("NFS Service updated (v3=%v, v4=%v, threads=%d)", saved.EnableV3, saved.EnableV4, saved.Threads), "success", "shareUpdate")
+	s.jsonResponse(w, http.StatusOK, saved)
+}
+
 func (s *Server) handleListNfs(w http.ResponseWriter, r *http.Request) {
 	exports, err := s.shares.ListNfs()
 	if err != nil {
@@ -2032,7 +2063,7 @@ func (s *Server) handleSaveNfs(w http.ResponseWriter, r *http.Request) {
 		s.errorResponse(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
-	req.Enabled = true
+	req.Enabled = !req.Disabled
 	s.ensureSharePathMounted(req.Path)
 	if err := s.shares.SaveNfs(&req); err != nil {
 		s.errorResponse(w, http.StatusInternalServerError, err.Error())

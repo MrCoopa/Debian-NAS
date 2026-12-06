@@ -331,6 +331,15 @@ func NfsOptions(opts string) error {
 			}
 			continue
 		}
+		if strings.HasPrefix(opt, "sec=") {
+			val := strings.TrimPrefix(opt, "sec=")
+			switch val {
+			case "sys", "krb5", "krb5i", "krb5p":
+				continue
+			default:
+				return fmt.Errorf("invalid sec value '%s': must be sys, krb5, krb5i, or krb5p", val)
+			}
+		}
 		if !allowedNfsOptions[opt] {
 			return fmt.Errorf("unrecognized or disallowed NFS export option '%s'", opt)
 		}

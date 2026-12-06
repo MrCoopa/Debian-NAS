@@ -462,5 +462,72 @@ func TestEnterpriseSmbSharePresetsAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestEnterpriseNfsGlobalConfigAndExports(t *testing.T) {
+	cfg, err := NormalizeNfsGlobalConfig(NfsGlobalConfig{
+		EnableV3:   true,
+		EnableV4:   true,
+		EnableV41:  true,
+		EnableV42:  true,
+		Threads:    16,
+		UdpEnabled: false,
+		ManageGids: true,
+		BindIP:     "192.168.2.199",
+	})
+	if err != nil {
+		t.Fatalf("NormalizeNfsGlobalConfig failed: %v", err)
+	}
+	existing := "[general]\npipefs-directory=/run/rpc_pipefs\n\n[nfsd]\nthreads = 8\n"
+	rendered1 := renderNfsConf(existing, cfg)
+	for _, want := range []string{
+		"[general]",
+		"[nfsd]",
+		"threads = 16",
+		"vers3 = y",
+		"vers4.2 = y",
+		"host = 192.168.2.199",
+		"[mountd]",
+		"manage-gids = y",
+	} {
+		if !strings.Contains(rendered1, want) {
+			t.Errorf("expected %q in rendered /etc/nfs.conf, got:\n%s", want, rendered1)
+		}
+	}
+	if rendered2 := renderNfsConf(rendered1, cfg); rendered2 != rendered1 {
+		t.Fatalf("renderNfsConf not idempotent:\n1:\n%s\n2:\n%s", rendered1, rendered2)
+	}
+	if _, err := NormalizeNfsGlobalConfig(NfsGlobalConfig{EnableV3: false, EnableV4: false, Threads: 8}); err == nil {
+		t.Fatal("expected error when both NFSv3 and NFSv4 are disabled")
+	}
+
+	// Structured NFS export options -> kernel options & parse round-trip
+	m := NewManager(true, "", "")
+	exp := &NfsExport{
+		Path:           "/mnt/DATA/ProxmoxVMs",
+		Comment:        "Proxmox VE Cluster Storage",
+		Preset:         "proxmox",
+		AllowedClients: "192.168.2.0/24",
+		SyncMode:       "sync",
+		SquashMode:     "all_squash",
+		AnonUid:        "1000",
+		AnonGid:        "1000",
+		Security:       "krb5p",
+		Crossmnt:       true,
+		InsecurePorts:  true,
+	}
+	if err := m.SaveNfs(exp); err != nil {
+		t.Fatalf("SaveNfs failed: %v", err)
+	}
+	for _, want := range []string{"rw", "sync", "no_subtree_check", "all_squash", "crossmnt", "insecure", "sec=krb5p", "anonuid=1000", "anongid=1000"} {
+		if !strings.Contains(exp.Options, want) {
+			t.Errorf("expected %q in generated NFS options %q", want, exp.Options)
+		}
+	}
+	parsed := parseNfsExportLine(exp.Path + " " + exp.AllowedClients + "(" + exp.Options + ")")
+	if parsed == nil || parsed.SquashMode != "all_squash" || parsed.Security != "krb5p" || !parsed.Crossmnt || !parsed.InsecurePorts || parsed.AnonUid != "1000" {
+		t.Fatalf("unexpected NFS round-trip parse: %+v", parsed)
+	}
+}
+
+
 
 
