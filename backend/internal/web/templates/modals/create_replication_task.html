@@ -1,0 +1,115 @@
+<div class="modal-backdrop" x-show="openReplTaskModal" x-cloak @mousedown="handleBackdropMouseDown($event)" @mouseup="handleBackdropMouseUp($event, () => openReplTaskModal = false)">
+  <div class="modal-box" style="max-width: 620px; width: 95vw; max-height: 90vh; overflow-y: auto;">
+    <div class="modal-header">
+      <h3 x-text="isEditingReplTask ? 'Edit ZFS Replication Task' : 'Add ZFS Replication Task'">ZFS Replication Task</h3>
+      <button type="button" class="modal-close" @click="openReplTaskModal = false">&times;</button>
+    </div>
+    <form hx-post="/ui/actions/zfs/replication-tasks/save" hx-target="#replication-tasks-container" hx-swap="outerHTML"
+          @htmx:after-request="if (event.target === $el) { const res = window.nasTriggerHasError ? window.nasTriggerHasError(event.detail.xhr) : { hasError: false }; if (event.detail.successful && !res.hasError) { openReplTaskModal = false; } }">
+      <input type="hidden" name="id" :value="replForm.id">
+
+      <div class="form-group">
+        <label>Task Name</label>
+        <input type="text" name="name" x-model="replForm.name" required placeholder="e.g. DATA/Fileshare -> Backup Pool">
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+        <div class="form-group">
+          <label>Transport Mode</label>
+          <select name="transport" x-model="replForm.transport">
+            <option value="LOCAL">LOCAL (Same NAS · Second Pool / Disk)</option>
+            <option value="SSH">SSH (Remote ZFS Server)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Source ZFS Dataset</label>
+          <select name="source_dataset" x-model="replForm.source_dataset" required>
+            <option value="">Select Source Dataset...</option>
+            {{range $ds := .Datasets}}
+              {{if eq $ds.Type "filesystem"}}
+                <option value="{{$ds.Name}}">{{$ds.Name}}</option>
+              {{end}}
+            {{end}}
+          </select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Target ZFS Dataset (Destination Pool/Dataset)</label>
+        <input type="text" name="target_dataset" x-model="replForm.target_dataset" required placeholder="e.g. BACKUP-POOL/replica/Fileshare">
+        <span class="text-dim" style="font-size: 0.71rem;">Target parent pool/dataset must already exist on the destination.</span>
+      </div>
+
+      <!-- SSH Options -->
+      <div x-show="replForm.transport === 'SSH'" x-cloak style="padding: 0.8rem; margin-bottom: 0.85rem; border-radius: 5px; background: rgba(168,85,247,0.08); border: 1px solid rgba(168,85,247,0.3);">
+        <div style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 0.65rem;">
+          <div class="form-group" style="margin-bottom: 0.5rem;">
+            <label>Remote SSH Host / IP</label>
+            <input type="text" name="ssh_host" x-model="replForm.ssh_host" :disabled="replForm.transport !== 'SSH'" placeholder="192.168.2.210">
+          </div>
+          <div class="form-group" style="margin-bottom: 0.5rem;">
+            <label>SSH Port</label>
+            <input type="number" name="ssh_port" x-model="replForm.ssh_port" :disabled="replForm.transport !== 'SSH'" min="1" max="65535" value="22">
+          </div>
+          <div class="form-group" style="margin-bottom: 0.5rem;">
+            <label>SSH User</label>
+            <input type="text" name="ssh_user" x-model="replForm.ssh_user" :disabled="replForm.transport !== 'SSH'" placeholder="root">
+          </div>
+        </div>
+        {{if .ReplicationSSHKey}}
+          <div style="margin-top: 0.35rem;">
+            <label style="font-size: 0.72rem; color: #d8b4fe; display: block; margin-bottom: 0.25rem;">
+              NAS Replication SSH Public Key (add to target server's <code>~/.ssh/authorized_keys</code>):
+            </label>
+            <input type="text" readonly value="{{.ReplicationSSHKey}}" onclick="this.select()" class="font-mono" style="width: 100%; font-size: 0.7rem; background: rgba(15,23,42,0.75); color: #e2e8f0;">
+          </div>
+        {{end}}
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+        <div class="form-group">
+          <label>Schedule Preset</label>
+          <select @change="if($event.target.value) replForm.schedule = $event.target.value" :value="replForm.schedule">
+            <option value="0 3 * * *">Daily at 03:00 AM</option>
+            <option value="0 * * * *">Hourly (:00)</option>
+            <option value="*/15 * * * *">Every 15 Minutes</option>
+            <option value="0 0 * * 0">Weekly (Sunday 00:00)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Cron Schedule (min hr dom mon dow)</label>
+          <input type="text" name="schedule" x-model="replForm.schedule" required class="font-mono" placeholder="0 3 * * *">
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-bottom: 0.85rem;">
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="recursive" value="false">
+          <input type="checkbox" name="recursive" value="true" x-model="replForm.recursive" style="width: auto; margin: 0;">
+          <span>Recursive child datasets (<code>zfs send -R</code>)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="compressed" value="false">
+          <input type="checkbox" name="compressed" value="true" x-model="replForm.compressed" style="width: auto; margin: 0;">
+          <span>Stream compressed blocks (<code>zfs send -c</code>)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="raw_send" value="false">
+          <input type="checkbox" name="raw_send" value="true" x-model="replForm.raw_send" style="width: auto; margin: 0;">
+          <span>Raw encrypted stream (<code>zfs send -w</code>)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="enabled" value="false">
+          <input type="checkbox" name="enabled" value="true" x-model="replForm.enabled" style="width: auto; margin: 0;">
+          <span>Enable replication schedule</span>
+        </label>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" @click="openReplTaskModal = false">Cancel</button>
+        <button type="submit" class="btn btn-primary" x-text="isEditingReplTask ? 'Save Replication Task' : 'Create Replication Task'">Save Task</button>
+      </div>
+    </form>
+  </div>
+</div>

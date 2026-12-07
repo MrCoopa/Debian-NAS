@@ -1,0 +1,125 @@
+<div class="modal-backdrop" x-show="openNetworkModal" x-cloak @mousedown="handleBackdropMouseDown($event)" @mouseup="handleBackdropMouseUp($event, () => openNetworkModal = false)">
+  <div class="modal-box" style="max-width: 600px;">
+    <div class="modal-header">
+      <h3 x-text="'Configure Network Interface: ' + (netForm.name || netForm.type.toUpperCase())">Configure Network Interface</h3>
+      <button type="button" class="modal-close" @click="openNetworkModal = false">&times;</button>
+    </div>
+    <form hx-post="/ui/actions/system/network/save" hx-target="#network-container" hx-swap="outerHTML"
+          @htmx:after-request="if (event.target === $el) { const res = window.nasTriggerHasError ? window.nasTriggerHasError(event.detail.xhr) : { hasError: false }; if (event.detail.successful && !res.hasError) { openNetworkModal = false; } }">
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+        <div class="form-group">
+          <label>Interface Type</label>
+          <select name="type" x-model="netForm.type">
+            <option value="ethernet">Ethernet (Physical NIC)</option>
+            <option value="bond">Link Aggregation Bond (LACP / Failover)</option>
+            <option value="vlan">IEEE 802.1Q VLAN Interface</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Interface Name</label>
+          <input type="text" name="name" x-model="netForm.name" required placeholder="e.g. ens18, bond0, ens18.10">
+        </div>
+      </div>
+
+      <!-- Bond Settings -->
+      <div x-show="netForm.type === 'bond'" x-cloak style="padding: 0.75rem; margin-bottom: 0.85rem; border-radius: 5px; background: rgba(59,130,246,0.08); border: 1px solid rgba(59,130,246,0.28);">
+        <div class="form-group">
+          <label>Bonding Mode</label>
+          <select name="bond_mode" x-model="netForm.bond_mode" :disabled="netForm.type !== 'bond'">
+            <option value="802.3ad">802.3ad (LACP Dynamic Link Aggregation)</option>
+            <option value="active-backup">active-backup (Failover HA)</option>
+            <option value="balance-rr">balance-rr (Round-Robin)</option>
+            <option value="balance-alb">balance-alb (Adaptive Load Balancing)</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label>Bond Member Interfaces (Slave NICs)</label>
+          <div style="display: flex; flex-wrap: wrap; gap: 0.65rem; padding: 0.45rem; background: rgba(15,23,42,0.5); border: 1px solid var(--pf-border-color); border-radius: 4px;">
+            {{range $iface := .System.Network}}
+              <label style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; cursor: pointer; margin: 0;">
+                <input type="checkbox" name="bond_slaves" value="{{$iface.Name}}" x-model="netForm.bond_slaves" :disabled="netForm.type !== 'bond'" style="width: auto; margin: 0;">
+                <span class="font-mono">{{$iface.Name}}</span>
+              </label>
+            {{end}}
+          </div>
+        </div>
+      </div>
+
+      <!-- VLAN Settings -->
+      <div x-show="netForm.type === 'vlan'" x-cloak style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; padding: 0.75rem; margin-bottom: 0.85rem; border-radius: 5px; background: rgba(168,85,247,0.08); border: 1px solid rgba(168,85,247,0.28);">
+        <div class="form-group" style="margin-bottom: 0;">
+          <label>Parent Interface</label>
+          <select name="vlan_parent" x-model="netForm.vlan_parent" :disabled="netForm.type !== 'vlan'">
+            <option value="">Select Parent NIC...</option>
+            {{range $iface := .System.Network}}
+              <option value="{{$iface.Name}}">{{$iface.Name}}</option>
+            {{end}}
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label>VLAN ID (1–4094)</label>
+          <input type="number" name="vlan_id" x-model="netForm.vlan_id" :disabled="netForm.type !== 'vlan'" min="1" max="4094" placeholder="10"
+                 @input="if (netForm.vlan_parent && netForm.vlan_id) netForm.name = netForm.vlan_parent + '.' + netForm.vlan_id">
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+        <div class="form-group">
+          <label>IPv4 Addressing Mode</label>
+          <select name="mode" x-model="netForm.mode">
+            <option value="static">Static IPv4 Address</option>
+            <option value="dhcp">DHCP (Automatic)</option>
+            <option value="manual">Manual / Unconfigured (e.g. Bond Slave)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>MTU (Frame Size)</label>
+          <select name="mtu" x-model="netForm.mtu">
+            <option value="1500">1500 (Standard Ethernet)</option>
+            <option value="9000">9000 (Jumbo Frames · 10GbE)</option>
+            <option value="0">OS Default</option>
+          </select>
+        </div>
+      </div>
+
+      <div x-show="netForm.mode === 'static'" style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+        <div class="form-group">
+          <label>IPv4 Address / Prefix (CIDR)</label>
+          <input type="text" name="address_cidr" x-model="netForm.address_cidr" :disabled="netForm.mode !== 'static'" placeholder="e.g. 192.168.2.199/24">
+        </div>
+        <div class="form-group">
+          <label>Default Gateway (Optional)</label>
+          <input type="text" name="gateway" x-model="netForm.gateway" :disabled="netForm.mode !== 'static'" placeholder="e.g. 192.168.2.1">
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+        <div class="form-group" x-show="netForm.mode === 'static'">
+          <label>DNS Servers (Space/Comma separated)</label>
+          <input type="text" name="dns" x-model="netForm.dns" :disabled="netForm.mode !== 'static'" placeholder="e.g. 192.168.2.1 1.1.1.1">
+        </div>
+        <div class="form-group">
+          <label>Comment (Optional)</label>
+          <input type="text" name="comment" x-model="netForm.comment" placeholder="e.g. Storage VLAN / Management">
+        </div>
+      </div>
+
+      <div class="form-group" style="margin-top: 0.25rem;">
+        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+          <input type="hidden" name="apply_now" value="false">
+          <input type="checkbox" name="apply_now" value="true" x-model="netForm.apply_now" style="width: auto; margin: 0;">
+          <span>Apply network configuration immediately (<code>ifreload -a</code>)</span>
+        </label>
+        <span class="text-dim" style="font-size: 0.7rem;">Caution: Changing the management interface IP immediately updates your NAS reachability address.</span>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" @click="openNetworkModal = false">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Network Configuration</button>
+      </div>
+    </form>
+  </div>
+</div>

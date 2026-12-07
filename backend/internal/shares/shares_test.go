@@ -528,6 +528,56 @@ func TestEnterpriseNfsGlobalConfigAndExports(t *testing.T) {
 	}
 }
 
+func TestParseSmbstatusJSONAndText(t *testing.T) {
+	jsonRaw := `{
+  "sessions": {
+    "101": {
+      "session_id": "101",
+      "server_id": {"pid": "4218"},
+      "username": "niklas",
+      "groupname": "nasusers",
+      "remote_machine": "192.168.2.42",
+      "hostname": "DESKTOP-WORK",
+      "session_dialect": "SMB3_11",
+      "encryption": {"cipher": "AES-128-GCM"},
+      "signing": {"cipher": "AES-128-GMAC"}
+    }
+  },
+  "tcons": {
+    "201": {
+      "service": "Niklas",
+      "session_id": "101",
+      "connected_at": "2026-12-07T09:00:00Z"
+    }
+  },
+  "open_files": {
+    "/mnt/DATA/Fileshare/Niklas/report.pdf": {
+      "filename": "report.pdf",
+      "opens": {
+        "1": {"server_id": {"pid": "4218"}}
+      }
+    }
+  }
+}`
+	sessions, err := parseSmbstatusJSON([]byte(jsonRaw))
+	if err != nil {
+		t.Fatalf("parseSmbstatusJSON failed: %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].PID != "4218" || sessions[0].Share != "Niklas" || sessions[0].Encryption != "AES-128-GCM" {
+		t.Fatalf("unexpected parsed JSON SMB session: %+v", sessions)
+	}
+	if len(sessions[0].OpenFiles) != 1 || sessions[0].OpenFiles[0] != "report.pdf" {
+		t.Fatalf("expected open file report.pdf, got %v", sessions[0].OpenFiles)
+	}
+
+	textRaw := "PID     Username     Group        Machine                                   Protocol Version\n------------------------------------------------------------------------------------------\n4309    scanner      nasusers     192.168.2.50 (ipv4:192.168.2.50:51234)   SMB2_10\n"
+	textSess := parseSmbstatusText(textRaw)
+	if len(textSess) != 1 || textSess[0].PID != "4309" || textSess[0].Username != "scanner" {
+		t.Fatalf("unexpected parsed text SMB session: %+v", textSess)
+	}
+}
+
+
 
 
 

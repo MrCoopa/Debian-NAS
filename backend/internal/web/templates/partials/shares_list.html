@@ -572,4 +572,75 @@
     </div>
   </div>
 
+  <!-- 3. Active SMB Sessions & Open File Locks (smbstatus) -->
+  <div class="table-card" style="margin-top: 1.5rem;">
+    <div class="table-toolbar">
+      <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+        <span class="toolbar-title">Active SMB Client Sessions (<code>smbstatus</code>)</span>
+        <span class="badge font-mono" style="background: rgba(16,185,129,0.16); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.32); font-size: 0.72rem; padding: 1px 6px;">
+          {{sliceLen .SmbSessions}} Connected
+        </span>
+      </div>
+    </div>
+    <div class="table-responsive">
+      <table class="pf-table">
+        <thead>
+          <tr>
+            <th>Client / IP</th>
+            <th>User</th>
+            <th>Share</th>
+            <th>Protocol / Crypto</th>
+            <th>Open Files / Locks</th>
+            <th class="col-actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{if eq (sliceLen .SmbSessions) 0}}
+            <tr>
+              <td colspan="6" class="text-dim" style="text-align: center; padding: 1.25rem;">
+                No active SMB client connections.
+              </td>
+            </tr>
+          {{else}}
+            {{range $sess := .SmbSessions}}
+              <tr>
+                <td>
+                  <strong class="font-mono text-white">{{$sess.Machine}}</strong>
+                  <div class="font-mono text-dim" style="font-size: 0.72rem;">{{$sess.IP}} · PID {{$sess.PID}}</div>
+                </td>
+                <td><span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.32); padding: 2px 7px; font-size: 0.75rem;">👤 {{$sess.Username}}</span></td>
+                <td><strong class="font-mono text-blue">{{$sess.Share}}</strong></td>
+                <td>
+                  <span class="badge font-mono" style="background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); padding: 1px 6px; font-size: 0.7rem;">
+                    {{$sess.ProtocolVersion}}
+                  </span>
+                  {{if and $sess.Encryption (ne $sess.Encryption "none")}}
+                    <span class="badge font-mono" style="background: rgba(16,185,129,0.15); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.3); padding: 1px 6px; font-size: 0.68rem;">🔐 {{$sess.Encryption}}</span>
+                  {{end}}
+                </td>
+                <td>
+                  {{if $sess.OpenFiles}}
+                    {{range $f := $sess.OpenFiles}}
+                      <div class="font-mono" style="font-size: 0.71rem; color: #fcd34d; word-break: break-all;">📄 {{$f}}</div>
+                    {{end}}
+                  {{else}}
+                    <span class="text-dim" style="font-size: 0.73rem;">Idle (no open locks)</span>
+                  {{end}}
+                </td>
+                <td class="col-actions">
+                  <button type="button" class="btn btn-danger btn-sm"
+                          hx-post="/ui/actions/shares/smb/disconnect-session?pid={{urlquery $sess.PID}}"
+                          hx-confirm="Forcibly disconnect SMB session for '{{$sess.Username}}' ({{$sess.IP}}, PID {{$sess.PID}})?"
+                          hx-target="#shares-container" hx-swap="outerHTML">
+                    Disconnect
+                  </button>
+                </td>
+              </tr>
+            {{end}}
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
 </div>

@@ -2100,6 +2100,101 @@ func TestUI_CloudSyncTransferDetailsModalAndAPI(t *testing.T) {
 	}
 }
 
+func TestUI_ServicesNetworkReplicationTLSBackup(t *testing.T) {
+	srv := createTestServer(t)
+	handler := srv.Routes()
+
+	// 1. Service control & journalctl logs
+	svcReq := httptest.NewRequest("POST", "/ui/actions/services/control?unit=smbd.service&action=restart", nil)
+	svcRR := httptest.NewRecorder()
+	handler.ServeHTTP(svcRR, svcReq)
+	if svcRR.Code != http.StatusOK || !strings.Contains(svcRR.Header().Get("HX-Trigger"), "serviceUpdate") {
+		t.Fatalf("service control failed: status=%d trig=%s", svcRR.Code, svcRR.Header().Get("HX-Trigger"))
+	}
+
+	logsReq := httptest.NewRequest("GET", "/ui/partials/modals/service_logs?unit=smbd.service", nil)
+	logsRR := httptest.NewRecorder()
+	handler.ServeHTTP(logsRR, logsReq)
+	if logsRR.Code != http.StatusOK || !strings.Contains(logsRR.Body.String(), "journalctl -u smbd.service") {
+		t.Fatalf("service logs modal failed: status=%d", logsRR.Code)
+	}
+
+	// 2. Active SMB Sessions rendered in shares partial & disconnect action works
+	sharesReq := httptest.NewRequest("GET", "/ui/partials/shares", nil)
+	sharesRR := httptest.NewRecorder()
+	handler.ServeHTTP(sharesRR, sharesReq)
+	if sharesRR.Code != http.StatusOK || !strings.Contains(sharesRR.Body.String(), "DESKTOP-WORKSTATION") {
+		t.Fatalf("expected mock SMB session DESKTOP-WORKSTATION in shares_list, status=%d", sharesRR.Code)
+	}
+	discReq := httptest.NewRequest("POST", "/ui/actions/shares/smb/disconnect-session?pid=4218", nil)
+	discRR := httptest.NewRecorder()
+	handler.ServeHTTP(discRR, discReq)
+	if discRR.Code != http.StatusOK || !strings.Contains(discRR.Header().Get("HX-Trigger"), "Disconnected SMB client session PID 4218") {
+		t.Fatalf("disconnect SMB session failed: status=%d trig=%s", discRR.Code, discRR.Header().Get("HX-Trigger"))
+	}
+
+	// 3. Network Interface configuration UI
+	netForm := url.Values{
+		"name":        {"bond0"},
+		"type":        {"bond"},
+		"mode":        {"static"},
+		"address_cidr": {"192.168.2.200/24"},
+		"gateway":     {"192.168.2.1"},
+		"dns":         {"192.168.2.1"},
+		"mtu":         {"9000"},
+		"bond_mode":   {"802.3ad"},
+		"bond_slaves": {"ens18", "ens19"},
+		"apply_now":   {"true"},
+	}
+	netReq := httptest.NewRequest("POST", "/ui/actions/system/network/save", strings.NewReader(netForm.Encode()))
+	netReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	netRR := httptest.NewRecorder()
+	handler.ServeHTTP(netRR, netReq)
+	if netRR.Code != http.StatusOK || !strings.Contains(netRR.Body.String(), "192.168.2.200/24") || !strings.Contains(netRR.Body.String(), "MTU 9000") {
+		t.Fatalf("network save failed: status=%d body=%s", netRR.Code, netRR.Body.String())
+	}
+
+	// 4. ZFS Replication task UI & API
+	replForm := url.Values{
+		"name":           {"Backup Pool Replica"},
+		"source_dataset": {"DATA/Fileshare"},
+		"target_dataset": {"MEDIA-12TB/backup"},
+		"transport":      {"LOCAL"},
+		"recursive":      {"true"},
+		"compressed":     {"true"},
+		"schedule":       {"0 3 * * *"},
+		"enabled":        {"true"},
+	}
+	replReq := httptest.NewRequest("POST", "/ui/actions/zfs/replication-tasks/save", strings.NewReader(replForm.Encode()))
+	replReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	replRR := httptest.NewRecorder()
+	handler.ServeHTTP(replRR, replReq)
+	if replRR.Code != http.StatusOK || !strings.Contains(replRR.Body.String(), "Backup Pool Replica") {
+		t.Fatalf("replication task save failed: status=%d", replRR.Code)
+	}
+
+	// 5. HTTPS / TLS settings & Config Backup export
+	tlsReq := httptest.NewRequest("POST", "/ui/actions/system/tls", strings.NewReader(url.Values{
+		"tls_enabled":   {"true"},
+		"https_port":    {"8443"},
+		"redirect_http": {"true"},
+	}.Encode()))
+	tlsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tlsRR := httptest.NewRecorder()
+	handler.ServeHTTP(tlsRR, tlsReq)
+	if tlsRR.Code != http.StatusOK || !strings.Contains(tlsRR.Body.String(), "HTTPS Active (:8443)") {
+		t.Fatalf("TLS UI save failed: status=%d body=%s", tlsRR.Code, tlsRR.Body.String())
+	}
+
+	expReq := httptest.NewRequest("GET", "/ui/actions/system/backup/export", nil)
+	expRR := httptest.NewRecorder()
+	handler.ServeHTTP(expRR, expReq)
+	if expRR.Code != http.StatusOK || expRR.Header().Get("Content-Type") != "application/gzip" || expRR.Body.Len() < 100 {
+		t.Fatalf("config backup export failed: status=%d ct=%q len=%d", expRR.Code, expRR.Header().Get("Content-Type"), expRR.Body.Len())
+	}
+}
+
+
 
 
 

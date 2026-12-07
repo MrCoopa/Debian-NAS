@@ -1,0 +1,15 @@
+<div class="modal-backdrop" x-show="openServiceLogsModal" x-cloak @mousedown="handleBackdropMouseDown($event)" @mouseup="handleBackdropMouseUp($event, () => openServiceLogsModal = false)">
+  <div class="modal-box" style="max-width: 820px; width: 95vw; max-height: 88vh; display: flex; flex-direction: column;">
+    <div class="modal-header">
+      <h3 x-text="'Systemd Service Logs: ' + (serviceLogTitle || serviceLogUnit)">Service Logs</h3>
+      <button type="button" class="modal-close" @click="openServiceLogsModal = false">&times;</button>
+    </div>
+    <div id="service-logs-body" style="overflow-y: auto; flex: 1;">
+      <div class="text-dim" style="padding: 1.5rem; text-align: center;">Loading journalctl output...</div>
+    </div>
+    <div class="modal-actions" style="margin-top: 0.85rem;">
+      <button type="button" class="btn btn-secondary" @click="if (serviceLogUnit) openServiceLogs(serviceLogUnit, serviceLogTitle)">&#8635; Refresh Logs</button>
+      <button type="button" class="btn btn-primary" @click="openServiceLogsModal = false">Close</button>
+    </div>
+  </div>
+</div>

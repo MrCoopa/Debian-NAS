@@ -427,6 +427,99 @@
           }
         },
         openCloudSyncModal: false,
+        openServiceLogsModal: false,
+        serviceLogUnit: '',
+        serviceLogTitle: '',
+        openServiceLogs(unit, title) {
+          if (!unit) return;
+          this.serviceLogUnit = unit;
+          this.serviceLogTitle = title || unit;
+          this.openServiceLogsModal = true;
+          this.$nextTick(() => {
+            if (window.htmx) {
+              window.htmx.ajax('GET', '/ui/partials/modals/service_logs?unit=' + encodeURIComponent(unit), {
+                target: '#service-logs-body',
+                swap: 'innerHTML'
+              });
+            }
+          });
+        },
+        openNetworkModal: false,
+        netForm: { name: '', type: 'ethernet', mode: 'static', address_cidr: '', gateway: '', dns: '', mtu: '1500', bond_mode: '802.3ad', bond_slaves: [], vlan_parent: '', vlan_id: 10, comment: '', apply_now: true },
+        openEditNetworkInterface(name, ip) {
+          let cidr = (ip || '').trim();
+          if (cidr && !cidr.includes('/')) cidr = cidr + '/24';
+          this.netForm = {
+            name: name || '',
+            type: 'ethernet',
+            mode: cidr ? 'static' : 'dhcp',
+            address_cidr: cidr,
+            gateway: '',
+            dns: '',
+            mtu: '1500',
+            bond_mode: '802.3ad',
+            bond_slaves: [],
+            vlan_parent: '',
+            vlan_id: 10,
+            comment: '',
+            apply_now: true
+          };
+          this.openNetworkModal = true;
+        },
+        openEditManagedNetwork(ds) {
+          const slaves = ds && ds.bondSlaves ? ds.bondSlaves.split(',').map(s => s.trim()).filter(Boolean) : [];
+          this.netForm = {
+            name: (ds && ds.name) || '',
+            type: (ds && ds.type) || 'ethernet',
+            mode: (ds && ds.mode) || 'static',
+            address_cidr: (ds && ds.cidr) || '',
+            gateway: (ds && ds.gw) || '',
+            dns: (ds && ds.dns) || '',
+            mtu: (ds && ds.mtu) ? String(ds.mtu) : '1500',
+            bond_mode: (ds && ds.bondMode) || '802.3ad',
+            bond_slaves: slaves,
+            vlan_parent: (ds && ds.vlanParent) || '',
+            vlan_id: (ds && ds.vlanId) ? Number(ds.vlanId) : 10,
+            comment: (ds && ds.comment) || '',
+            apply_now: true
+          };
+          this.openNetworkModal = true;
+        },
+        openCreateBondModal() {
+          this.netForm = { name: 'bond0', type: 'bond', mode: 'static', address_cidr: '', gateway: '', dns: '', mtu: '1500', bond_mode: '802.3ad', bond_slaves: [], vlan_parent: '', vlan_id: 10, comment: 'LACP Bond', apply_now: true };
+          this.openNetworkModal = true;
+        },
+        openCreateVlanModal() {
+          this.netForm = { name: '', type: 'vlan', mode: 'static', address_cidr: '', gateway: '', dns: '', mtu: '1500', bond_mode: '802.3ad', bond_slaves: [], vlan_parent: '', vlan_id: 10, comment: 'VLAN Interface', apply_now: true };
+          this.openNetworkModal = true;
+        },
+        openReplTaskModal: false,
+        isEditingReplTask: false,
+        replForm: { id: '', name: '', source_dataset: '', target_dataset: '', transport: 'LOCAL', ssh_host: '', ssh_port: 22, ssh_user: 'root', recursive: true, compressed: true, raw_send: false, schedule: '0 3 * * *', enabled: true },
+        openCreateReplTask() {
+          this.isEditingReplTask = false;
+          this.replForm = { id: '', name: '', source_dataset: '', target_dataset: '', transport: 'LOCAL', ssh_host: '', ssh_port: 22, ssh_user: 'root', recursive: true, compressed: true, raw_send: false, schedule: '0 3 * * *', enabled: true };
+          this.openReplTaskModal = true;
+        },
+        openEditReplTask(ds) {
+          this.isEditingReplTask = true;
+          this.replForm = {
+            id: (ds && ds.id) || '',
+            name: (ds && ds.name) || '',
+            source_dataset: (ds && ds.source) || '',
+            target_dataset: (ds && ds.target) || '',
+            transport: (ds && ds.transport) || 'LOCAL',
+            ssh_host: (ds && ds.sshHost) || '',
+            ssh_port: (ds && ds.sshPort && Number(ds.sshPort) > 0) ? Number(ds.sshPort) : 22,
+            ssh_user: (ds && ds.sshUser) || 'root',
+            recursive: Boolean(ds && ds.recursive === 'true'),
+            compressed: Boolean(ds && ds.compressed === 'true'),
+            raw_send: Boolean(ds && ds.raw === 'true'),
+            schedule: (ds && ds.schedule) || '0 3 * * *',
+            enabled: Boolean(ds && ds.enabled === 'true')
+          };
+          this.openReplTaskModal = true;
+        },
         openCloudDetailsModal: false,
         cloudDetailsJobId: '',
         cloudDetailsFilter: '',
@@ -1444,6 +1537,8 @@
           {{template "partials/snapshot_tasks.html" .}}
 
           {{template "partials/cloudsync_tasks.html" .}}
+
+          {{template "partials/replication_tasks.html" .}}
         </section>
 
         <!-- 8. SERVICES (CORE DAEMONS) -->
@@ -1558,6 +1653,10 @@
           <div style="margin-top: 1.5rem;">
             {{template "partials/network_list.html" .}}
           </div>
+
+          {{template "partials/tls_settings.html" .}}
+
+          {{template "partials/config_backup.html" .}}
         </section>
       </main>
     </div>
@@ -1582,6 +1681,9 @@
   {{template "modals/create_cloudsync.html" .}}
   {{template "modals/cloudsync_details.html" .}}
   {{template "modals/create_snapshot_task.html" .}}
+  {{template "modals/create_replication_task.html" .}}
+  {{template "modals/service_logs.html" .}}
+  {{template "modals/network_config.html" .}}
 
   <!-- Alpine Toast Notification Container -->
   <div class="toast-container" x-cloak>

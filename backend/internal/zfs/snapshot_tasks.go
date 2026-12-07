@@ -691,6 +691,7 @@ func (m *Manager) startSnapshotScheduler() {
 
 	for now := range ticker.C {
 		m.runDueSnapshotTasks(now)
+		m.runDueReplicationTasks(now)
 	}
 }
 

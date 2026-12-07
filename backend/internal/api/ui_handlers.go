@@ -79,14 +79,21 @@ type ViewData struct {
 	SmbGlobal        shares.SmbGlobalConfig
 	NfsGlobal        shares.NfsGlobalConfig
 	SmbShares        []*shares.SmbShare
+	SmbSessions      []shares.SmbSession
 	NfsExports       []*shares.NfsExport
 	Users            []shares.StorageUser
 	Snapshots        []*zfs.Snapshot
 	SnapshotsByPool  []PoolSnapshotsGroup
 	SnapshotTasks    []*zfs.SnapshotTask
+	ReplicationTasks []*zfs.ReplicationTask
+	ReplicationSSHKey string
 	CloudJobs        []*cloudsync.SyncJob
 	CloudJobDetails  *cloudsync.SyncJob
 	CloudRemotes     []cloudsync.Remote
+	NetworkConfigs   []system.NetworkInterfaceConfig
+	TLSStatus        system.TLSStatus
+	ServiceLogUnit   string
+	ServiceLogsText  string
 	ZfsVersion       string
 	TotalDisks       int
 	TotalRawBytes    uint64
@@ -117,23 +124,25 @@ type viewFetchMask struct {
 	datasets      bool
 	shares        bool
 	users         bool
-	snapshots     bool
-	snapshotTasks bool
-	cloud         bool
+	snapshots        bool
+	snapshotTasks    bool
+	replicationTasks bool
+	cloud            bool
 }
 
 func (s *Server) buildViewData(req ...*http.Request) *ViewData {
 	return s.buildPartialViewData(viewFetchMask{
-		system:        true,
-		pools:         true,
-		importable:    false,
-		disks:         true,
-		datasets:      true,
-		shares:        true,
-		users:         true,
-		snapshots:     true,
-		snapshotTasks: true,
-		cloud:         true,
+		system:           true,
+		pools:            true,
+		importable:       false,
+		disks:            true,
+		datasets:         true,
+		shares:           true,
+		users:            true,
+		snapshots:        true,
+		snapshotTasks:    true,
+		replicationTasks: true,
+		cloud:            true,
 	}, req...)
 }
 
@@ -314,21 +323,36 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 	}
 
 	var snapTasks []*zfs.SnapshotTask
-	if mask.snapshotTasks && s.zfs != nil {
-		snapTasks = s.zfs.ListSnapshotTasks()
+	var replTasks []*zfs.ReplicationTask
+	var replSSHKey string
+	if s.zfs != nil {
+		if mask.snapshotTasks {
+			snapTasks = s.zfs.ListSnapshotTasks()
+		}
+		if mask.replicationTasks {
+			replTasks = s.zfs.ListReplicationTasks()
+			replSSHKey, _ = s.zfs.GetOrGenerateReplicationSSHKey()
+		}
 	}
 
 	var smbGlobal shares.SmbGlobalConfig
 	var nfsGlobal shares.NfsGlobalConfig
 	var smbShares []*shares.SmbShare
+	var smbSessions []shares.SmbSession
 	var nfsExports []*shares.NfsExport
 	if s.shares != nil {
 		smbGlobal = s.shares.GetSmbGlobalConfig()
 		nfsGlobal = s.shares.GetNfsGlobalConfig()
 		if mask.shares {
 			smbShares, _ = s.shares.ListSmb()
+			smbSessions, _ = s.shares.ListSmbSessions()
 			nfsExports, _ = s.shares.ListNfs()
 		}
+	}
+
+	var netConfigs []system.NetworkInterfaceConfig
+	if mask.system && s.sys != nil {
+		netConfigs = s.sys.ListNetworkConfigs()
 	}
 
 	var users []shares.StorageUser
@@ -371,12 +395,17 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 		Datasets:        datasets,
 		SmbGlobal:       smbGlobal,
 		NfsGlobal:       nfsGlobal,
-		SmbShares:       smbShares,
-		NfsExports:      nfsExports,
-		Users:           users,
-		Snapshots:       snapshots,
-		SnapshotsByPool: snapshotsByPool,
-		SnapshotTasks:   snapTasks,
+		SmbShares:         smbShares,
+		SmbSessions:       smbSessions,
+		NfsExports:        nfsExports,
+		Users:             users,
+		Snapshots:         snapshots,
+		SnapshotsByPool:   snapshotsByPool,
+		SnapshotTasks:     snapTasks,
+		ReplicationTasks:  replTasks,
+		ReplicationSSHKey: replSSHKey,
+		NetworkConfigs:    netConfigs,
+		TLSStatus:         system.BuildTLSStatus(s.cfg),
 		CloudJobs:       cloudJobs,
 		CloudRemotes:    cloudRemotes,
 		ZfsVersion:      zfsVer,
@@ -747,6 +776,52 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 					State:     "COMPLETED",
 					Detail:    msg,
 					Timestamp: ts,
+					TargetTab: "protection",
+				})
+			}
+		}
+	}
+
+	// 3b. ZFS Replication Tasks
+	for _, rt := range vd.ReplicationTasks {
+		if rt == nil {
+			continue
+		}
+		stateUp := strings.ToUpper(strings.TrimSpace(rt.State))
+		switch stateUp {
+		case "RUNNING":
+			running = append(running, JobItem{
+				ID:        "repl-" + rt.ID,
+				Type:      "ZFS Replication",
+				Name:      rt.Name,
+				Target:    rt.TargetDataset,
+				State:     "RUNNING",
+				Detail:    rt.LastMessage,
+				Timestamp: "Running now",
+				TargetTab: "protection",
+			})
+		case "FAILED", "ERROR":
+			hasCritical = true
+			completed = append(completed, JobItem{
+				ID:        "repl-" + rt.ID,
+				Type:      "ZFS Replication",
+				Name:      rt.Name,
+				Target:    rt.TargetDataset,
+				State:     "FAILED",
+				Detail:    rt.LastMessage,
+				Timestamp: rt.GetLastRun(),
+				TargetTab: "protection",
+			})
+		default:
+			if !rt.LastRun.IsZero() || stateUp == "COMPLETED" {
+				completed = append(completed, JobItem{
+					ID:        "repl-" + rt.ID,
+					Type:      "ZFS Replication",
+					Name:      rt.Name,
+					Target:    rt.TargetDataset,
+					State:     "COMPLETED",
+					Detail:    rt.LastMessage,
+					Timestamp: rt.GetLastRun(),
 					TargetTab: "protection",
 				})
 			}
@@ -1124,13 +1199,13 @@ func (s *Server) handleUIPartialSystem(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUIPartialTop(w http.ResponseWriter, r *http.Request) {
 	s.renderUIPartial(w, "partials/topbar.html", s.buildPartialViewData(viewFetchMask{
-		system: true, pools: true, disks: true, snapshotTasks: true, cloud: true,
+		system: true, pools: true, disks: true, snapshotTasks: true, replicationTasks: true, cloud: true,
 	}, r))
 }
 
 func (s *Server) handleUIPartialNotifications(w http.ResponseWriter, r *http.Request) {
 	s.renderUIPartial(w, "partials/notifications_panel.html", s.buildPartialViewData(viewFetchMask{
-		system: true, pools: true, disks: true, snapshotTasks: true, cloud: true,
+		system: true, pools: true, disks: true, snapshotTasks: true, replicationTasks: true, cloud: true,
 	}, r))
 }
 

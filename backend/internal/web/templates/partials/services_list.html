@@ -1,7 +1,10 @@
-<div id="services-container" hx-get="/ui/partials/services" hx-trigger="every 10s [currentTab === 'services' && !document.hidden], nasRefresh, shareUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
+<div id="services-container" hx-get="/ui/partials/services" hx-trigger="every 10s [currentTab === 'services' && !document.hidden], nasRefresh, serviceUpdate from:body, shareUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
   <div class="table-card">
     <div class="table-toolbar">
-      <span class="toolbar-title">Core System Services &amp; Daemons</span>
+      <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+        <span class="toolbar-title">Core System Services &amp; Daemons</span>
+        <span class="text-dim" style="font-size: 0.76rem;">Start, Stop, Restart &amp; Live <code>journalctl</code> Logs</span>
+      </div>
     </div>
     <div class="table-responsive">
       <table class="pf-table">
@@ -12,20 +15,48 @@
             <th>Port / Socket</th>
             <th>Status</th>
             <th>Description</th>
+            <th class="col-actions">Actions</th>
           </tr>
         </thead>
         <tbody>
-          {{range $svc := .System.Services}}
-            <tr>
-              <td><strong class="text-blue">{{$svc.Name}}</strong></td>
-              <td class="font-mono text-dim">{{$svc.Unit}}</td>
-              <td class="font-mono">{{$svc.Port}}</td>
-              <td><span class="badge-status {{$svc.BadgeClass}}">{{$svc.StateLabel}}</span></td>
-              <td>{{$svc.Description}}</td>
-            </tr>
+          {{if and .System .System.Services}}
+            {{range $svc := .System.Services}}
+              <tr>
+                <td><strong class="text-blue">{{$svc.Name}}</strong></td>
+                <td class="font-mono text-dim">{{$svc.Unit}}</td>
+                <td class="font-mono">{{$svc.Port}}</td>
+                <td><span class="badge-status {{$svc.BadgeClass}}">{{$svc.StateLabel}}</span></td>
+                <td>{{$svc.Description}}</td>
+                <td class="col-actions">
+                  <div style="display: flex; gap: 0.35rem; justify-content: flex-end; flex-wrap: wrap;">
+                    {{if ne $svc.Unit "zfs.target"}}
+                      {{if $svc.Active}}
+                        <button type="button" class="btn btn-secondary btn-sm"
+                                hx-post="/ui/actions/services/control?unit={{urlquery $svc.Unit}}&amp;action=restart"
+                                hx-target="#services-container" hx-swap="outerHTML"
+                                title="Restart {{$svc.Unit}}">Restart</button>
+                        <button type="button" class="btn btn-danger btn-sm"
+                                hx-post="/ui/actions/services/control?unit={{urlquery $svc.Unit}}&amp;action=stop"
+                                hx-confirm="Stop service '{{$svc.Name}}' ({{$svc.Unit}})?"
+                                hx-target="#services-container" hx-swap="outerHTML"
+                                title="Stop {{$svc.Unit}}">Stop</button>
+                      {{else}}
+                        <button type="button" class="btn btn-primary btn-sm"
+                                hx-post="/ui/actions/services/control?unit={{urlquery $svc.Unit}}&amp;action=start"
+                                hx-target="#services-container" hx-swap="outerHTML"
+                                title="Start {{$svc.Unit}}">Start</button>
+                      {{end}}
+                    {{end}}
+                    <button type="button" class="btn btn-secondary btn-sm"
+                            @click.stop="openServiceLogs('{{$svc.Unit}}', '{{$svc.Name}}')"
+                            title="Inspect recent systemd journalctl logs">📄 Logs</button>
+                  </div>
+                </td>
+              </tr>
+            {{end}}
           {{else}}
             <tr>
-              <td colspan="5" class="text-dim" style="text-align: center; padding: 1.5rem;">Loading service statuses...</td>
+              <td colspan="6" class="text-dim" style="text-align: center; padding: 1.5rem;">Loading service statuses...</td>
             </tr>
           {{end}}
         </tbody>
@@ -33,4 +64,3 @@
     </div>
   </div>
 </div>
-

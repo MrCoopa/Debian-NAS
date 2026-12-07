@@ -1,7 +1,14 @@
 <div id="network-container" hx-get="/ui/partials/network" hx-trigger="every 5s [currentTab === 'system' && !document.hidden], nasRefresh" hx-swap="outerHTML">
   <div class="table-card">
-    <div class="table-toolbar">
-      <span class="toolbar-title">Physical &amp; Virtual Network Interfaces</span>
+    <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.6rem;">
+      <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+        <span class="toolbar-title">Physical &amp; Virtual Network Interfaces</span>
+        <span class="text-dim" style="font-size: 0.75rem;">Configure Static IP, DHCP, MTU 9000, Bonding (LACP) &amp; VLANs</span>
+      </div>
+      <div class="toolbar-actions" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" @click.stop="openCreateBondModal()">+ Add Bond (LACP)</button>
+        <button type="button" class="btn btn-secondary btn-sm" @click.stop="openCreateVlanModal()">+ Add VLAN</button>
+      </div>
     </div>
     <div class="table-responsive">
     <table class="pf-table">
@@ -12,9 +19,9 @@
           <th>Link Speed</th>
           <th>IPv4 Address</th>
           <th>MAC Address</th>
-          <th>Rx Rate</th>
-          <th>Tx Rate</th>
+          <th>Rx / Tx Rate</th>
           <th>State</th>
+          <th class="col-actions">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -25,14 +32,87 @@
             <td><span class="font-mono">{{$iface.Speed}}</span></td>
             <td><strong class="font-mono">{{$iface.IP}}</strong></td>
             <td><span class="font-mono text-dim" style="font-size: 0.75rem;">{{$iface.MAC}}</span></td>
-            <td class="font-mono text-blue">{{$iface.RxRate}}</td>
-            <td class="font-mono text-amber">{{$iface.TxRate}}</td>
+            <td class="font-mono" style="font-size: 0.75rem;">
+              <span class="text-blue">{{$iface.RxRate}}</span> / <span class="text-amber">{{$iface.TxRate}}</span>
+            </td>
             <td><span class="badge-status {{if eq $iface.State "UP"}}green{{else}}slate{{end}}">{{$iface.State}}</span></td>
+            <td class="col-actions">
+              <button type="button" class="btn btn-secondary btn-sm"
+                      data-name="{{$iface.Name}}"
+                      data-ip="{{$iface.IP}}"
+                      @click.stop="openEditNetworkInterface($el.dataset.name, $el.dataset.ip)">
+                Configure
+              </button>
+            </td>
           </tr>
         {{end}}
       </tbody>
     </table>
     </div>
   </div>
-</div>
 
+  {{if .NetworkConfigs}}
+    <div class="table-card" style="margin-top: 1.25rem;">
+      <div class="table-toolbar">
+        <span class="toolbar-title">Managed Network Definitions (<code>/etc/network/interfaces.d/nas-ui.conf</code>)</span>
+      </div>
+      <div class="table-responsive">
+        <table class="pf-table">
+          <thead>
+            <tr>
+              <th>Interface</th>
+              <th>Type</th>
+              <th>Mode</th>
+              <th>Address / Gateway</th>
+              <th>DNS / MTU</th>
+              <th>Topology Details</th>
+              <th class="col-actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range $nc := .NetworkConfigs}}
+              <tr>
+                <td><strong class="font-mono text-blue">{{$nc.Name}}</strong></td>
+                <td><span class="badge-status slate font-mono">{{$nc.Type}}</span></td>
+                <td><span class="badge-status {{if eq $nc.Mode "static"}}green{{else}}blue{{end}}">{{$nc.Mode}}</span></td>
+                <td class="font-mono" style="font-size: 0.78rem;">
+                  {{if $nc.AddressCIDR}}{{$nc.AddressCIDR}}{{else}}Auto (DHCP){{end}}
+                  {{if $nc.Gateway}}<div class="text-dim" style="font-size: 0.71rem;">GW: {{$nc.Gateway}}</div>{{end}}
+                </td>
+                <td class="font-mono text-dim" style="font-size: 0.75rem;">
+                  {{if $nc.DNS}}DNS: {{$nc.DNS}}{{else}}-{{end}}
+                  {{if gt $nc.MTU 0}} · MTU {{$nc.MTU}}{{end}}
+                </td>
+                <td class="font-mono text-dim" style="font-size: 0.74rem;">
+                  {{if eq $nc.Type "bond"}}Mode: {{$nc.BondMode}} ({{joinSafe $nc.BondSlaves " "}}){{else if eq $nc.Type "vlan"}}VLAN {{$nc.VlanID}} on {{$nc.VlanParent}}{{else}}{{$nc.Comment}}{{end}}
+                </td>
+                <td class="col-actions">
+                  <div style="display: flex; gap: 0.35rem; justify-content: flex-end;">
+                    <button type="button" class="btn btn-secondary btn-sm"
+                            data-name="{{$nc.Name}}"
+                            data-type="{{$nc.Type}}"
+                            data-mode="{{$nc.Mode}}"
+                            data-cidr="{{$nc.AddressCIDR}}"
+                            data-gw="{{$nc.Gateway}}"
+                            data-dns="{{$nc.DNS}}"
+                            data-mtu="{{$nc.MTU}}"
+                            data-bond-mode="{{$nc.BondMode}}"
+                            data-bond-slaves="{{joinSafe $nc.BondSlaves ","}}"
+                            data-vlan-parent="{{$nc.VlanParent}}"
+                            data-vlan-id="{{$nc.VlanID}}"
+                            data-comment="{{$nc.Comment}}"
+                            @click.stop="openEditManagedNetwork($el.dataset)">Edit</button>
+                    <button type="button" class="btn btn-danger btn-sm"
+                            hx-delete="/ui/actions/system/network/delete?name={{urlquery $nc.Name}}"
+                            hx-confirm="Remove managed network config for '{{$nc.Name}}'?"
+                            hx-target="#network-container" hx-swap="outerHTML">Remove</button>
+                  </div>
+                </td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {{end}}
+</div>

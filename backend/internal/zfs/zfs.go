@@ -349,6 +349,7 @@ type ImportablePool struct {
 type Manager struct {
 	mu                 sync.RWMutex
 	taskMu             sync.RWMutex
+	replMu             sync.RWMutex
 	mockMode           bool
 	mockPools          map[string]*Pool
 	mockDS             map[string]*Dataset
@@ -358,6 +359,8 @@ type Manager struct {
 	mockExportedDS     map[string][]*Dataset
 	snapTasks          map[string]*SnapshotTask
 	snapTaskConfigPath string
+	replTasks          map[string]*ReplicationTask
+	replConfigPath     string
 	onTaskEvent        func(taskID, dataset, status, message string)
 }
 
@@ -377,6 +380,8 @@ func NewManager(mockMode bool) *Manager {
 		mockExportedDS:     make(map[string][]*Dataset),
 		snapTasks:          make(map[string]*SnapshotTask),
 		snapTaskConfigPath: defaultSnapshotTasksPath,
+		replTasks:          make(map[string]*ReplicationTask),
+		replConfigPath:     defaultReplicationTasksPath,
 	}
 
 	if m.mockMode {
@@ -387,6 +392,9 @@ func NewManager(mockMode bool) *Manager {
 	m.taskMu.Lock()
 	m.initSnapshotTasksLocked()
 	m.taskMu.Unlock()
+	m.replMu.Lock()
+	m.initReplicationTasksLocked()
+	m.replMu.Unlock()
 	go m.startSnapshotScheduler()
 	return m
 }

@@ -1,0 +1,68 @@
+<div id="tls-settings-container" hx-get="/ui/partials/tls-settings" hx-trigger="tlsUpdate from:body" hx-swap="outerHTML">
+  <div class="table-card" style="margin-top: 1.5rem;">
+    <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.65rem;">
+      <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+        <span class="toolbar-title">HTTPS / TLS WebUI Security</span>
+        {{if and .TLSStatus .TLSStatus.Enabled}}
+          <span class="badge-status green">HTTPS Active (:{{.TLSStatus.HTTPSPort}})</span>
+        {{else}}
+          <span class="badge-status slate">HTTP Only (:8080)</span>
+        {{end}}
+        {{if and .TLSStatus .TLSStatus.CertExists}}
+          <span class="badge font-mono" style="background: rgba(56,189,248,0.15); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.32); font-size: 0.72rem; padding: 2px 7px;">
+            Cert: {{.TLSStatus.Subject}} (exp {{.TLSStatus.ExpiresAt}})
+          </span>
+        {{end}}
+      </div>
+    </div>
+    <div style="padding: 1rem 1.15rem;">
+      <form hx-post="/ui/actions/system/tls" hx-target="#tls-settings-container" hx-swap="outerHTML">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem;">
+          <div class="form-group" style="margin-bottom: 0.4rem;">
+            <label>HTTPS Listener Port</label>
+            <input type="number" name="https_port" value="{{if and .TLSStatus (gt .TLSStatus.HTTPSPort 0)}}{{.TLSStatus.HTTPSPort}}{{else}}8443{{end}}" min="1" max="65535" required>
+            <span class="text-dim" style="font-size: 0.69rem;">Default: <code>8443</code> (or <code>443</code>).</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.4rem; display: flex; flex-direction: column; justify-content: center; gap: 0.45rem;">
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+              <input type="hidden" name="tls_enabled" value="false">
+              <input type="checkbox" name="tls_enabled" value="true" {{if and .TLSStatus .TLSStatus.Enabled}}checked{{end}} style="width: auto; margin: 0;">
+              <span><strong>Enable HTTPS / TLS WebUI</strong></span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.8rem;">
+              <input type="hidden" name="redirect_http" value="false">
+              <input type="checkbox" name="redirect_http" value="true" {{if and .TLSStatus .TLSStatus.RedirectHTTP}}checked{{end}} style="width: auto; margin: 0;">
+              <span>Redirect HTTP (:8080) &rarr; HTTPS</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(148,163,184,0.15);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.5rem;">
+            <span style="font-size: 0.78rem; color: #cbd5e1;">Custom PEM Certificate &amp; Private Key (Optional — leave empty to use / auto-generate self-signed ECDSA P-256 cert)</span>
+            <button type="submit" name="tls_action" value="generate_self_signed" class="btn btn-secondary btn-sm">
+              &#128274; Generate Self-Signed Certificate
+            </button>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label>Certificate PEM (<code>cert.pem</code>)</label>
+              <textarea name="cert_pem" rows="3" class="font-mono" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----" style="font-size: 0.72rem;"></textarea>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label>Private Key PEM (<code>key.pem</code>)</label>
+              <textarea name="key_pem" rows="3" class="font-mono" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----" style="font-size: 0.72rem;"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.9rem; flex-wrap: wrap;">
+          <button type="submit" name="tls_action" value="save" class="btn btn-secondary btn-sm">Save TLS Settings</button>
+          <button type="submit" name="tls_action" value="save_and_restart" class="btn btn-primary btn-sm"
+                  hx-confirm="Save HTTPS/TLS configuration and restart nasd.service?">Save &amp; Restart Daemon</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>

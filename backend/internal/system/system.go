@@ -157,6 +157,9 @@ type Collector struct {
 	servicesCache     []ServiceStatus
 	lastServicesCheck time.Time
 
+	netCfgMu       sync.RWMutex
+	mockNetConfigs []NetworkInterfaceConfig
+
 	// OpenZFS ARC paths & mock overrides
 	arcStatsPath    string
 	arcParamsDir    string

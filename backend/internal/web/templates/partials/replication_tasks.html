@@ -1,0 +1,112 @@
+<div id="replication-tasks-container" hx-get="/ui/partials/replication-tasks" hx-trigger="every 10s [currentTab === 'protection' && !document.hidden], nasRefresh, replicationUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
+  <div class="table-card" style="margin-top: 1.5rem;">
+    <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 1rem;">
+      <div style="display: flex; align-items: center; gap: 0.5rem;">
+        <span class="toolbar-title" style="font-size: 0.95rem; font-weight: 600; color: #ffffff;">
+          ZFS Replication Tasks (<code>zfs send | zfs receive</code>)
+        </span>
+        <span class="text-dim" style="font-size: 0.75rem;">Incremental Block-Level Local &amp; SSH Replication</span>
+      </div>
+      <div>
+        <button type="button" class="btn btn-secondary btn-sm" @click.stop="openCreateReplTask()" style="background: #3e3e3e; border: 1px solid #525252; color: #ffffff; font-weight: 500; font-size: 0.8rem; padding: 0.35rem 0.95rem; border-radius: 4px;">
+          Add
+        </button>
+      </div>
+    </div>
+
+    <div style="overflow-x: auto;">
+      <table class="pf-table" style="width: 100%;">
+        <thead>
+          <tr>
+            <th style="font-size: 0.75rem; color: #b0b0b0; padding: 0.65rem 1rem;">Task &amp; Datasets</th>
+            <th style="font-size: 0.75rem; color: #b0b0b0; padding: 0.65rem 1rem;">Transport</th>
+            <th style="font-size: 0.75rem; color: #b0b0b0; padding: 0.65rem 1rem;">Options</th>
+            <th style="font-size: 0.75rem; color: #b0b0b0; padding: 0.65rem 1rem;">Schedule / Next Run</th>
+            <th style="font-size: 0.75rem; color: #b0b0b0; padding: 0.65rem 1rem;">Enabled</th>
+            <th style="font-size: 0.75rem; color: #b0b0b0; padding: 0.65rem 1rem;">State</th>
+            <th style="width: 165px; text-align: right; padding: 0.65rem 1rem;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{if not .ReplicationTasks}}
+            <tr>
+              <td colspan="7" class="text-dim" style="text-align: center; padding: 1.75rem;">
+                No ZFS Replication tasks configured. Click "Add" to replicate snapshots to another local ZFS pool or remote ZFS server via SSH.
+              </td>
+            </tr>
+          {{else}}
+            {{range $rt := .ReplicationTasks}}
+              <tr style="border-bottom: 1px solid #2a2a2a;">
+                <td style="padding: 0.75rem 1rem;">
+                  <strong style="color: #ffffff; font-size: 0.82rem; display: block;">{{$rt.Name}}</strong>
+                  <span class="font-mono" style="font-size: 0.72rem; color: #94a3b8;">
+                    {{$rt.SourceDataset}} &rarr; {{if eq $rt.Transport "SSH"}}{{$rt.SSHUser}}@{{$rt.SSHHost}}:{{end}}{{$rt.TargetDataset}}
+                  </span>
+                </td>
+                <td style="padding: 0.75rem 1rem;">
+                  <span class="badge font-mono" style="padding: 2px 7px; border-radius: 3px; font-size: 0.7rem;
+                    {{if eq $rt.Transport "SSH"}}background: rgba(168,85,247,0.16); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.34);
+                    {{else}}background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.34);{{end}}">
+                    {{if eq $rt.Transport "SSH"}}🔐 SSH (Port {{$rt.SSHPort}}){{else}}💾 LOCAL ZFS{{end}}
+                  </span>
+                </td>
+                <td style="padding: 0.75rem 1rem;">
+                  <div style="display: flex; gap: 0.3rem; flex-wrap: wrap;">
+                    {{if $rt.Recursive}}<span class="badge font-mono" style="background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); padding: 1px 5px; font-size: 0.68rem;">-R Recursive</span>{{end}}
+                    {{if $rt.Compressed}}<span class="badge font-mono" style="background: rgba(16,185,129,0.15); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.3); padding: 1px 5px; font-size: 0.68rem;">-c Compressed</span>{{end}}
+                    {{if $rt.RawSend}}<span class="badge font-mono" style="background: rgba(245,158,11,0.15); color: #fcd34d; border: 1px solid rgba(245,158,11,0.3); padding: 1px 5px; font-size: 0.68rem;">-w Raw</span>{{end}}
+                  </div>
+                </td>
+                <td style="padding: 0.75rem 1rem; font-size: 0.76rem; color: #cbd5e1;">
+                  <div>{{$rt.GetFrequency}}</div>
+                  <div class="text-dim" style="font-size: 0.7rem;">Next: {{$rt.GetNextRun}} · Last: {{$rt.GetLastRun}}</div>
+                </td>
+                <td style="padding: 0.75rem 1rem;">
+                  <label class="truenas-switch" title="Toggle Replication Schedule">
+                    <input type="checkbox" {{if $rt.Enabled}}checked{{end}}
+                           hx-post="/ui/actions/zfs/replication-tasks/toggle?id={{urlquery $rt.ID}}"
+                           hx-target="#replication-tasks-container" hx-swap="outerHTML">
+                    <span class="truenas-slider"></span>
+                  </label>
+                </td>
+                <td style="padding: 0.75rem 1rem;">
+                  <span class="truenas-state-pill {{$rt.GetStateClass}}" {{if $rt.LastMessage}}title="{{$rt.LastMessage}}"{{end}}>{{$rt.GetStateLabel}}</span>
+                  {{if $rt.LastMessage}}
+                    <div class="font-mono text-dim" style="font-size: 0.68rem; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 0.25rem;" title="{{$rt.LastMessage}}">
+                      {{$rt.LastMessage}}
+                    </div>
+                  {{end}}
+                </td>
+                <td style="padding: 0.75rem 1rem; text-align: right; white-space: nowrap;">
+                  <button type="button" class="btn btn-primary btn-sm"
+                          hx-post="/ui/actions/zfs/replication-tasks/run?id={{urlquery $rt.ID}}"
+                          hx-target="#replication-tasks-container" hx-swap="outerHTML"
+                          title="Trigger zfs send | receive now">&#9654; Run</button>
+                  <button type="button" class="btn btn-secondary btn-sm"
+                          data-id="{{$rt.ID}}"
+                          data-name="{{$rt.Name}}"
+                          data-source="{{$rt.SourceDataset}}"
+                          data-target="{{$rt.TargetDataset}}"
+                          data-transport="{{$rt.Transport}}"
+                          data-ssh-host="{{$rt.SSHHost}}"
+                          data-ssh-port="{{$rt.SSHPort}}"
+                          data-ssh-user="{{$rt.SSHUser}}"
+                          data-recursive="{{$rt.Recursive}}"
+                          data-compressed="{{$rt.Compressed}}"
+                          data-raw="{{$rt.RawSend}}"
+                          data-schedule="{{$rt.Schedule}}"
+                          data-enabled="{{$rt.Enabled}}"
+                          @click.stop="openEditReplTask($el.dataset)">Edit</button>
+                  <button type="button" class="btn btn-danger btn-sm"
+                          hx-post="/ui/actions/zfs/replication-tasks/delete?id={{urlquery $rt.ID}}"
+                          hx-confirm="Delete replication task '{{$rt.Name}}'?"
+                          hx-target="#replication-tasks-container" hx-swap="outerHTML">Delete</button>
+                </td>
+              </tr>
+            {{end}}
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,11 @@
+{{if .ErrorMessage}}
+  <div style="padding: 1rem; border-radius: 6px; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #fca5a5; font-size: 0.82rem;">
+    {{.ErrorMessage}}
+  </div>
+{{else}}
+  <div style="margin-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: center; font-size: 0.76rem; color: #94a3b8;">
+    <span>Unit: <code style="color: #7dd3fc;">{{.ServiceLogUnit}}</code></span>
+    <span>Source: <code>journalctl -u {{.ServiceLogUnit}} -n 120</code></span>
+  </div>
+  <pre class="font-mono" style="margin: 0; padding: 0.85rem; background: #0f172a; border: 1px solid var(--pf-border-color); border-radius: 6px; color: #e2e8f0; font-size: 0.74rem; line-height: 1.45; max-height: 440px; overflow: auto; white-space: pre-wrap; word-break: break-word;">{{.ServiceLogsText}}</pre>
+{{end}}

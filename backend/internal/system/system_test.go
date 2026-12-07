@@ -1,6 +1,9 @@
 package system
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,6 +275,97 @@ func TestSystem_ArcValidationMinAboveAutoMaxAndInlineComments(t *testing.T) {
 		t.Fatalf("upsertModprobeZfsArc did not preserve header/options or leaked commented token:\n%s", string(raw))
 	}
 }
+
+func TestEnterprise_ServiceControlNetworkTLSAndBackup(t *testing.T) {
+	// 1. Service control validation
+	c := NewCollector(true)
+	if err := c.ControlService("zfs.target", "stop"); err == nil {
+		t.Fatal("expected stopping zfs.target to be rejected")
+	}
+	if err := c.ControlService("smbd.service", "rm -rf"); err == nil {
+		t.Fatal("expected invalid service action to be rejected")
+	}
+	if err := c.ControlService("smbd.service", "restart"); err != nil {
+		t.Fatalf("ControlService(smbd.service, restart) failed: %v", err)
+	}
+	unit, logs, err := c.GetServiceLogs("smbd.service", 50)
+	if err != nil || unit != "smbd.service" || !strings.Contains(logs, "smbd") {
+		t.Fatalf("GetServiceLogs failed: unit=%q err=%v logs=%s", unit, err, logs)
+	}
+
+	// 2. Network Interface Normalization & Debian interfaces(5) rendering
+	bond, err := NormalizeNetworkInterfaceConfig(NetworkInterfaceConfig{
+		Name:        "bond0",
+		Type:        "bond",
+		Mode:        "static",
+		AddressCIDR: "192.168.2.199/24",
+		Gateway:     "192.168.2.1",
+		DNS:         "192.168.2.1, 1.1.1.1",
+		MTU:         9000,
+		BondMode:    "802.3ad",
+		BondSlaves:  []string{"enp3s0", "enp4s0"},
+	})
+	if err != nil {
+		t.Fatalf("NormalizeNetworkInterfaceConfig(bond) failed: %v", err)
+	}
+	vlan, err := NormalizeNetworkInterfaceConfig(NetworkInterfaceConfig{
+		Type:        "vlan",
+		Mode:        "static",
+		VlanParent:  "bond0",
+		VlanID:      20,
+		AddressCIDR: "10.20.0.10/24",
+	})
+	if err != nil {
+		t.Fatalf("NormalizeNetworkInterfaceConfig(vlan) failed: %v", err)
+	}
+	if vlan.Name != "bond0.20" {
+		t.Fatalf("expected auto VLAN name bond0.20, got %q", vlan.Name)
+	}
+	rendered := renderDebianInterfacesConf([]NetworkInterfaceConfig{bond, vlan})
+	for _, want := range []string{"auto bond0", "mtu 9000", "bond-slaves enp3s0 enp4s0", "bond-mode 802.3ad", "bond-lacp-rate fast", "auto bond0.20", "vlan-raw-device bond0"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("expected %q in rendered interfaces config:\n%s", want, rendered)
+		}
+	}
+
+	// 3. Self-signed TLS Cert generation & inspection
+	tlsDir := t.TempDir()
+	certPath := filepath.Join(tlsDir, "cert.pem")
+	keyPath := filepath.Join(tlsDir, "key.pem")
+	if err := GenerateSelfSignedCert(certPath, keyPath, []string{"nas.home.arpa", "192.168.2.199"}); err != nil {
+		t.Fatalf("GenerateSelfSignedCert failed: %v", err)
+	}
+	subj, _, exp, sans, selfSigned, exists := InspectTLSCert(certPath)
+	if !exists || !selfSigned || subj == "" || exp == "" || len(sans) < 2 {
+		t.Fatalf("InspectTLSCert returned invalid metadata: exists=%v ss=%v subj=%q exp=%q sans=%v", exists, selfSigned, subj, exp, sans)
+	}
+	if err := SaveCustomTLSCert([]byte("not-a-cert"), []byte("not-a-key"), certPath, keyPath); err == nil {
+		t.Fatal("expected SaveCustomTLSCert to reject invalid PEM data")
+	}
+
+	// 4. Config Backup Archive export + safe restore + path traversal rejection
+	archive, fname, err := CreateConfigBackupArchive(true)
+	if err != nil || len(archive) == 0 || !strings.HasSuffix(fname, ".tar.gz") {
+		t.Fatalf("CreateConfigBackupArchive failed: len=%d fname=%q err=%v", len(archive), fname, err)
+	}
+	restored, err := ValidateAndExtractConfigBackup(archive, true)
+	if err != nil || len(restored) < 3 {
+		t.Fatalf("ValidateAndExtractConfigBackup failed: restored=%v err=%v", restored, err)
+	}
+
+	// Craft malicious archive attempting to overwrite /etc/shadow
+	var evilBuf bytes.Buffer
+	gw := gzip.NewWriter(&evilBuf)
+	tw := tar.NewWriter(gw)
+	_ = tw.WriteHeader(&tar.Header{Name: "etc/shadow", Mode: 0600, Size: 4})
+	_, _ = tw.Write([]byte("evil"))
+	_ = tw.Close()
+	_ = gw.Close()
+	if _, err := ValidateAndExtractConfigBackup(evilBuf.Bytes(), true); err == nil {
+		t.Fatal("CRITICAL: ValidateAndExtractConfigBackup accepted disallowed /etc/shadow path")
+	}
+}
+
 
 
 

@@ -17,6 +17,11 @@ type Config struct {
 	NfsConfFile  string            `json:"nfs_conf_file"`
 	RcloneConfig string            `json:"rclone_config"`
 	AuthToken    string            `json:"auth_token"`
+	TLSEnabled   bool              `json:"tls_enabled,omitempty"`
+	HTTPSPort    int               `json:"https_port,omitempty"`
+	RedirectHTTP bool              `json:"redirect_http,omitempty"`
+	TLSCertPath  string            `json:"tls_cert_path,omitempty"`
+	TLSKeyPath   string            `json:"tls_key_path,omitempty"`
 	Settings     map[string]string `json:"settings"`
 }
 

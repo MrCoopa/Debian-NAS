@@ -1,0 +1,33 @@
+<div id="config-backup-container" class="table-card" style="margin-top: 1.5rem;">
+  <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.65rem;">
+    <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+      <span class="toolbar-title">Configuration Backup &amp; Disaster Recovery</span>
+      <span class="text-dim" style="font-size: 0.75rem;">Full <code>/etc/nas</code>, Samba, NFS, Network &amp; ZFS ARC Settings Archive</span>
+    </div>
+    <div class="toolbar-actions">
+      <a href="/ui/actions/system/backup/export" download class="btn btn-primary btn-sm" style="text-decoration: none;">
+        &#11015; Download Config Backup (.tar.gz)
+      </a>
+    </div>
+  </div>
+  <div style="padding: 1rem 1.15rem;">
+    <form hx-post="/ui/actions/system/backup/restore"
+          hx-encoding="multipart/form-data"
+          hx-target="#config-backup-container"
+          hx-swap="outerHTML"
+          hx-confirm="Restore NAS configuration from uploaded .tar.gz archive? Existing config files will be overwritten.">
+      <div style="display: flex; align-items: flex-end; gap: 0.85rem; flex-wrap: wrap;">
+        <div class="form-group" style="margin-bottom: 0; flex: 1; min-width: 240px;">
+          <label>Restore Configuration from Backup Archive (<code>.tar.gz</code>)</label>
+          <input type="file" name="backup_file" accept=".tar.gz,.tgz,application/gzip" required style="padding: 0.38rem;">
+        </div>
+        <button type="submit" class="btn btn-secondary btn-sm">
+          &#11014; Upload &amp; Restore Configuration
+        </button>
+      </div>
+      <div class="text-dim" style="font-size: 0.72rem; margin-top: 0.5rem;">
+        Includes ZFS snapshot/replication tasks, Cloud Sync remotes &amp; tasks, SMB/NFS settings, network config, dashboard layout, notifications, and TLS certificates.
+      </div>
+    </form>
+  </div>
+</div>

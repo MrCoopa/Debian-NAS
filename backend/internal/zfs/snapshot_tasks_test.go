@@ -393,5 +393,65 @@ func TestSnapshotTasks_MatchesNamingSchemaDoesNotCrossDeleteOtherTasks(t *testin
 	}
 }
 
+func TestZfsReplicationLifecycle(t *testing.T) {
+	m := NewManager(true)
+
+	// Reject identical local source/target
+	if _, err := m.SaveReplicationTask(&ReplicationTask{
+		SourceDataset: "DATA/Fileshare",
+		TargetDataset: "DATA/Fileshare",
+		Transport:     "LOCAL",
+	}); err == nil {
+		t.Fatal("expected error for identical local source & target dataset")
+	}
+
+	// Verify SSH validation + zfs send arg construction
+	sshTask, err := m.SaveReplicationTask(&ReplicationTask{
+		Name:          "Remote Offsite Replica",
+		SourceDataset: "DATA/Fileshare",
+		TargetDataset: "BACKUP/Fileshare",
+		Transport:     "SSH",
+		SSHHost:       "192.168.2.210",
+		SSHPort:       22,
+		SSHUser:       "root",
+		Recursive:     true,
+		Compressed:    true,
+		RawSend:       true,
+		Schedule:      "0 3 * * *",
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("SaveReplicationTask(SSH) failed: %v", err)
+	}
+	sendArgs := buildZfsSendArgs(*sshTask, "DATA/Fileshare@repl-1", "DATA/Fileshare@repl-2")
+	joined := strings.Join(sendArgs, " ")
+	for _, want := range []string{"send", "-R", "-c", "-w", "-i DATA/Fileshare@repl-1", "DATA/Fileshare@repl-2"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected %q in zfs send args, got %q", want, joined)
+		}
+	}
+
+	if err := m.RunReplicationTask(sshTask.ID); err != nil {
+		t.Fatalf("RunReplicationTask failed: %v", err)
+	}
+	time.Sleep(900 * time.Millisecond)
+	tasks := m.ListReplicationTasks()
+	var foundCompleted bool
+	for _, item := range tasks {
+		if item.ID == sshTask.ID && item.State == "COMPLETED" && item.LastSnapshot != "" {
+			foundCompleted = true
+		}
+	}
+	if !foundCompleted {
+		t.Fatal("expected mock replication task to reach COMPLETED with LastSnapshot recorded")
+	}
+
+	pubKey, err := m.GetOrGenerateReplicationSSHKey()
+	if err != nil || !strings.HasPrefix(pubKey, "ssh-ed25519 ") {
+		t.Fatalf("GetOrGenerateReplicationSSHKey returned unexpected key: %q err=%v", pubKey, err)
+	}
+}
+
+
 
 
