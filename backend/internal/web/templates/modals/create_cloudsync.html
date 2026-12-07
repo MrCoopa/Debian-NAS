@@ -165,6 +165,15 @@
           <input type="checkbox" name="enabled" x-model="cloudSyncForm.enabled" value="true" class="disk-checkbox">
           <span style="font-size: 0.82rem; color: #ffffff;">Enable task schedule automatically</span>
         </label>
+        <label x-show="cloudSyncForm.direction === 'PUSH'" style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer;">
+          <input type="checkbox" name="use_snapshot" x-model="cloudSyncForm.use_snapshot" value="true" class="disk-checkbox" style="margin-top: 2px;">
+          <span>
+            <span style="font-size: 0.82rem; color: #38bdf8; font-weight: 600;">&#128248; Take ZFS Snapshot before Upload (TrueNAS Point-in-Time Consistency)</span>
+            <span class="text-dim" style="display: block; font-size: 0.71rem; color: #94a3b8; margin-top: 0.15rem; line-height: 1.35;">
+              Takes a temporary recursive read-only ZFS snapshot (incl. child datasets) before uploading and destroys it automatically afterward — prevents corrupt partial writes from active apps/SMB/NFS shares.
+            </span>
+          </span>
+        </label>
         <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
           <input type="checkbox" name="dry_run" x-model="cloudSyncForm.dry_run" value="true" class="disk-checkbox">
           <span style="font-size: 0.82rem; color: #a78bfa;">Dry Run mode (test run only, passes <code>--dry-run</code> without modifying data)</span>

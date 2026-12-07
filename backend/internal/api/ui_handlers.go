@@ -2981,6 +2981,10 @@ func (s *Server) handleUIActionSaveCloudSync(w http.ResponseWriter, r *http.Requ
 		transferMode = cloudsync.ModeSync
 	}
 	dryRun := r.FormValue("dry_run") == "true" || r.FormValue("dry_run") == "on" || r.FormValue("dry_run") == "1"
+	useSnapshot := r.FormValue("use_snapshot") == "true" || r.FormValue("use_snapshot") == "on" || r.FormValue("use_snapshot") == "1"
+	if direction == cloudsync.DirectionPull {
+		useSnapshot = false
+	}
 
 	schedule := strings.TrimSpace(r.FormValue("schedule"))
 	if schedule == "" {
@@ -3008,6 +3012,7 @@ func (s *Server) handleUIActionSaveCloudSync(w http.ResponseWriter, r *http.Requ
 		RemotePath:         remotePath,
 		Direction:          direction,
 		TransferMode:       transferMode,
+		UseSnapshot:        useSnapshot,
 		DryRun:             dryRun,
 		EncryptionEnabled:  encEnabled,
 		EncryptionPassword: encPassword,

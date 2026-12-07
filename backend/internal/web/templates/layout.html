@@ -526,6 +526,7 @@
           remote_path: '',
           direction: 'PUSH',
           transfer_mode: 'SYNC',
+          use_snapshot: false,
           dry_run: false,
           encryption_enabled: false,
           encryption_password: '',
@@ -585,6 +586,7 @@
             remote_path: this.computeDefaultRemotePath(defaultSrc, ''),
             direction: 'PUSH',
             transfer_mode: 'COPY',
+            use_snapshot: false,
             dry_run: false,
             encryption_enabled: false,
             encryption_password: '',
@@ -599,7 +601,7 @@
           this.triggerHtmxRefresh('refreshCloudSyncSources');
           this.triggerHtmxRefresh('refreshCloudSyncRemotes');
         },
-        openEditCloudSync(id, name, desc, src, target, cred, remotePath, dir, mode, dryRun, sched, bw, enabled, freqText, encEnabled, encPassword, encSalt, fnEnc) {
+        openEditCloudSync(id, name, desc, src, target, cred, remotePath, dir, mode, dryRun, sched, bw, enabled, freqText, encEnabled, encPassword, encSalt, fnEnc, useSnapshot) {
           this.isEditingCloudSync = true;
           this.showCloudPassword = false;
           let remoteCred = cred || '';
@@ -621,6 +623,7 @@
             remote_path: resolvedRemote,
             direction: dir || 'PUSH',
             transfer_mode: mode || 'COPY',
+            use_snapshot: useSnapshot === true || useSnapshot === 'true',
             dry_run: dryRun === true || dryRun === 'true',
             encryption_enabled: encEnabled === true || encEnabled === 'true',
             encryption_password: encPassword || '',

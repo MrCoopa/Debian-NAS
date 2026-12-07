@@ -13,6 +13,11 @@
         </div>
       </div>
       <div style="display: flex; align-items: center; gap: 0.45rem;">
+        {{if $j.UseSnapshot}}
+          <span class="badge font-mono" style="background: rgba(56,189,248,0.16); color: #38bdf8; border: 1px solid rgba(56,189,248,0.35); padding: 2px 7px; font-size: 0.7rem;">
+            &#128248; ZFS Snapshot
+          </span>
+        {{end}}
         <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.32); padding: 2px 7px; font-size: 0.7rem;">
           {{$j.GetTransferMode}} · {{$j.Direction}}
         </span>

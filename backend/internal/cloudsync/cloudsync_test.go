@@ -560,6 +560,49 @@ func TestParseRcloneTransferLine(t *testing.T) {
 	}
 }
 
+func TestResolveZfsSnapshotTargets_NestedDatasetsAndSubpath(t *testing.T) {
+	rawZfsList := strings.Join([]string{
+		"DATA\t/mnt/DATA",
+		"DATA/Backup\t/mnt/DATA/Backup",
+		"DATA/Fileshare\t/mnt/DATA/Fileshare",
+		"DATA/Fileshare/Milena\t/mnt/DATA/Fileshare/Milena",
+		"DATA/legacy\tlegacy",
+		"MEDIA-12TB\t/mnt/MEDIA-12TB",
+	}, "\n")
+
+	datasets := parseZfsDatasetList(rawZfsList)
+	if len(datasets) != 5 {
+		t.Fatalf("expected 5 valid mounted datasets (skipping legacy), got %d", len(datasets))
+	}
+
+	// 1. Syncing pool root /mnt/DATA must resolve owner DATA and sorted parent->child nested datasets
+	owner, rel, children, err := resolveZfsSnapshotTargets(datasets, "/mnt/DATA")
+	if err != nil {
+		t.Fatalf("resolveZfsSnapshotTargets(/mnt/DATA) failed: %v", err)
+	}
+	if owner.Name != "DATA" || rel != "" {
+		t.Fatalf("unexpected owner/rel for /mnt/DATA: owner=%+v rel=%q", owner, rel)
+	}
+	if len(children) != 3 || children[0].Name != "DATA/Backup" || children[1].Name != "DATA/Fileshare" || children[2].Name != "DATA/Fileshare/Milena" {
+		t.Fatalf("expected shallow-to-deep child datasets, got %+v", children)
+	}
+
+	// 2. Syncing a subfolder /mnt/DATA/Fileshare/Docs inside child dataset DATA/Fileshare
+	owner2, rel2, children2, err := resolveZfsSnapshotTargets(datasets, "/mnt/DATA/Fileshare/Docs")
+	if err != nil {
+		t.Fatalf("resolveZfsSnapshotTargets(subfolder) failed: %v", err)
+	}
+	if owner2.Name != "DATA/Fileshare" || rel2 != "Docs" || len(children2) != 0 {
+		t.Fatalf("unexpected subfolder resolution: owner=%+v rel=%q children=%+v", owner2, rel2, children2)
+	}
+
+	// 3. Path outside any ZFS dataset must fail cleanly
+	if _, _, _, err := resolveZfsSnapshotTargets(datasets, "/etc/nas"); err == nil {
+		t.Fatal("expected error for non-ZFS path /etc/nas")
+	}
+}
+
+
 
 
 

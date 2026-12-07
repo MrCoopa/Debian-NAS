@@ -2076,6 +2076,28 @@ func TestUI_CloudSyncTransferDetailsModalAndAPI(t *testing.T) {
 	if notifRR.Code != http.StatusOK || !strings.Contains(notifRR.Body.String(), "openCloudJobDetails('"+jobID+"')") {
 		t.Fatalf("notifications panel missing clickable openCloudJobDetails for %s", jobID)
 	}
+
+	// 4. Saving Cloud Sync task with use_snapshot=true renders SNAPSHOT badge
+	saveForm := url.Values{
+		"description":         {"Snap Consistent Backup"},
+		"direction":           {"PUSH"},
+		"transfer_mode":       {"COPY"},
+		"source_path":         {"/mnt/DATA"},
+		"remote_credential":   {"hetzner_storagebox"},
+		"remote_path":         {"/backup/DATA"},
+		"schedule":            {"0 2 * * *"},
+		"bandwidth_limit":     {"50M"},
+		"enabled":             {"true"},
+		"use_snapshot":        {"true"},
+		"filename_encryption": {"off"},
+	}
+	saveReq := httptest.NewRequest("POST", "/ui/actions/cloudsync/save", strings.NewReader(saveForm.Encode()))
+	saveReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	saveRR := httptest.NewRecorder()
+	handler.ServeHTTP(saveRR, saveReq)
+	if saveRR.Code != http.StatusOK || !strings.Contains(saveRR.Body.String(), "SNAPSHOT") || !strings.Contains(saveRR.Body.String(), `data-usesnapshot="true"`) {
+		t.Fatalf("expected SNAPSHOT badge and data-usesnapshot=true, got status=%d", saveRR.Code)
+	}
 }
 
 

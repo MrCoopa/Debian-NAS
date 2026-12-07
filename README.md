@@ -60,7 +60,7 @@ Ein kompromisslos schnelles, leichtgewichtiges NAS-Betriebssystem-Frontend und D
   * 100% Linux-nativ & ohne Docker-Overhead.
   * Hetzner Storage Box (SFTP), S3, B2, WebDAV, Google Drive, OneDrive.
   * Zero-Knowledge Client-Side Encryption (`rclone crypt` mit Passphrase + Master Salt `password2`, voll kompatibel zu TrueNAS) & wählbare Filename Encryption (`standard`, `obfuscate`, `off`) inkl. **1-Klick „Restore from Cloud“**.
-  * Freie Cronjob-Planung (`m h dom mon dow`) inkl. Presets, automatischer `SIGINT`-/`SIGKILL`-Stall-Überwachung (bei 0 B/s SFTP-Hängern), benutzerdefinierter Remote-Pfade sowie ein **klickbares Datei-Transfer-Log pro Job** (im Notification-Center und in der Cloud-Sync-Tabelle), das genau zeigt, welche Dateien hochgeladen, ersetzt oder gelöscht wurden.
+  * Freie Cronjob-Planung (`m h dom mon dow`) inkl. Presets, automatischer `SIGINT`-/`SIGKILL`-Stall-Überwachung (bei 0 B/s SFTP-Hängern), benutzerdefinierter Remote-Pfade, optionaler **ZFS-Snapshot-Konsistenz („Take ZFS Snapshot before Upload“)** inkl. Unter-Datasets (`/run/nas-cloudsync-snap`) für punktgenaue Uploads ohne laufende Schreibkonflikte sowie **klickbarem Datei-Transfer-Log pro Job**.
 
 ---
 
@@ -218,6 +218,7 @@ An uncompromisingly fast, lightweight NAS operating system frontend and daemon b
   * **Multi-Cloud & SFTP Support:** Ready-to-use profiles for **Hetzner Storage Box (SFTP)**, Nextcloud/ownCloud (WebDAV), Backblaze B2, Amazon S3 / S3-compatible object storage (MinIO, Wasabi, Cloudflare R2), Google Drive, and Microsoft OneDrive.
   * **Standard TrueNAS Transfer Modes:** `COPY`, `SYNC`, and `MOVE` plus **1-Click Restore from Cloud**.
   * **Zero-Knowledge Client-Side Encryption:** `rclone crypt` in memory with independent passphrases and master salts (`password2`, fully TrueNAS-compatible).
+  * **TrueNAS-Style ZFS Snapshot Consistency & Transfer Log:** Optional **Take ZFS Snapshot before Upload (`use_snapshot`)** for PUSH jobs creates a temporary recursive read-only ZFS snapshot (staging parent + child datasets cleanly under `/run/nas-cloudsync-snap`) and destroys it after completion; plus a **clickable per-job Transfer Log** (`GET /api/v1/cloudsync/jobs/details`).
   * **Granular Filename Encryption:** `Off (Plain Names)` for readable folders with 100% encrypted contents, or `Standard` for full AES-256-EME obfuscation.
 * **Hardware-Agnostic Storage Management:**
   * Disks identified via persistent paths (`/dev/disk/by-id/`).

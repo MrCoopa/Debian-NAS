@@ -124,6 +124,7 @@ type SyncJob struct {
 	RemotePath         string          `json:"remote_path,omitempty"`       // e.g. "backup/DATA"
 	Direction          SyncDirection   `json:"direction"`
 	TransferMode       TransferMode    `json:"transfer_mode,omitempty"` // SYNC, COPY, MOVE
+	UseSnapshot        bool            `json:"use_snapshot,omitempty"`  // Take temporary recursive ZFS snapshot before PUSH
 	DryRun             bool            `json:"dry_run,omitempty"`
 	EncryptionEnabled  bool            `json:"encryption_enabled,omitempty"`
 	EncryptionPassword string          `json:"encryption_password,omitempty"`
@@ -323,6 +324,7 @@ func NewManager(mockMode bool, rcloneConfig string) *Manager {
 		m.initMockCloudSync()
 	} else {
 		ensureSftpKnownHostsInConfigFile(m.rcloneConfig)
+		CleanupOrphanedSnapshotMounts()
 		m.loadJobsConfig()
 	}
 
@@ -921,12 +923,40 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			}
 		}
 
+		rcloneSrcPath := srcPath
+		if jobSnap.UseSnapshot && !forceRestorePull && jobSnap.Direction != DirectionPull {
+			m.mu.Lock()
+			if curJob, ok := m.jobs[jobID]; ok && m.running[jobID] == rt {
+				curJob.LastMessage = "Creating ZFS snapshot..."
+			}
+			m.mu.Unlock()
+
+			snapMountPath, snapFullName, cleanupFn, snapErr := prepareZfsSnapshotSource(srcPath, jobID)
+			if snapErr != nil {
+				m.mu.Lock()
+				if curJob, ok := m.jobs[jobID]; ok && m.running[jobID] == rt {
+					curJob.LastRun = time.Now()
+					curJob.Status = StatusFailed
+					curJob.LastMessage = "Snapshot error: " + snapErr.Error()
+					m.saveJobsConfig()
+				}
+				m.mu.Unlock()
+				m.notifyJobEvent(jobID, jobSnap.Name, string(StatusFailed), "Snapshot error: "+snapErr.Error())
+				return
+			}
+			defer cleanupFn()
+			rcloneSrcPath = snapMountPath
+			if runtime.GOOS == "linux" && snapFullName != "" {
+				_ = exec.Command("logger", "-t", "debian-nas-cloudsync", fmt.Sprintf("Job %s mounted ZFS snapshot %s at %s", jobSnap.ID, snapFullName, snapMountPath)).Run()
+			}
+		}
+
 		var args []string
 		args = append(args, action)
 		if forceRestorePull || jobSnap.Direction == DirectionPull {
 			args = append(args, target, srcPath)
 		} else {
-			args = append(args, srcPath, target)
+			args = append(args, rcloneSrcPath, target)
 		}
 
 		ensureSftpKnownHostsInConfigFile(m.rcloneConfig)
@@ -1374,6 +1404,10 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 		}
 		if job.LastMessage == "" && existing.LastMessage != "" {
 			job.LastMessage = existing.LastMessage
+		}
+		if len(job.LastTransfers) == 0 && len(existing.LastTransfers) > 0 {
+			job.LastTransfers = append([]TransferEntry(nil), existing.LastTransfers...)
+			job.LastTransferCount = existing.LastTransferCount
 		}
 		if job.Status == "" || (job.Status == StatusIdle && existing.Status != "") {
 			job.Status = existing.Status

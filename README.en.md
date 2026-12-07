@@ -405,8 +405,9 @@ When **🔒 Client-Side Encryption** is enabled, the daemon dynamically creates 
 
 ---
 
-### 5. Task Control, Transfer Log, Live Monitoring & Instant Abort
+### 5. Task Control, ZFS Snapshot Consistency, Transfer Log & Instant Abort
 
+* **TrueNAS-Style ZFS Snapshot Uploads (`use_snapshot`):** Enable **Take ZFS Snapshot before Upload** on PUSH tasks so Debian NAS atomically creates a temporary recursive read-only ZFS snapshot (staging parent + child datasets cleanly under `/run/nas-cloudsync-snap`), uploads from that frozen point-in-time state without app/SMB write conflicts, and unmounts/destroys the temporary snapshot immediately after completion or abort.
 * **Clickable Per-Job Transfer Log:** Click any Cloud Sync / Restore job in the Notification Center bell or Cloud Sync table to inspect up to 500 recorded file operations (`Copied (new)`, `Copied (replaced existing)`, `Deleted`, `Skipped`) with live search/filtering (`GET /api/v1/cloudsync/jobs/details`).
 * **Dry-Run Mode (`DRY`):** Simulates the transfer (`--dry-run`) without writing any files to verify the exact transfer list.
 * **Instant Abort (`Abort`):** Immediately stops running uploads using OS signals (`SIGTERM` / `SIGKILL` / `pkill`) and transitions task state cleanly to `FAILED (Aborted by user)`.
