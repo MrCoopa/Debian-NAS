@@ -69,7 +69,6 @@ func TestRender_PeriodicSnapshotTasksPartialAndModal(t *testing.T) {
 		"SSD-MIRROR/mail-archiver",
 		"2 week(s)",
 		"Completed",
-		"VMware Snapshot Integration",
 		"Snapshots",
 		"/ui/actions/zfs/snapshot-tasks/toggle",
 		"/ui/actions/zfs/snapshot-tasks/run",
@@ -78,6 +77,9 @@ func TestRender_PeriodicSnapshotTasksPartialAndModal(t *testing.T) {
 		if !strings.Contains(partialHTML, want) {
 			t.Errorf("partials/snapshot_tasks.html missing expected substring %q", want)
 		}
+	}
+	if strings.Contains(partialHTML, "VMware Snapshot Integration") {
+		t.Errorf("partials/snapshot_tasks.html still contains removed VMware Snapshot Integration button")
 	}
 
 	var modalBuf bytes.Buffer
