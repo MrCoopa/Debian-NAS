@@ -517,6 +517,13 @@ func TestParseRcloneTransferLine(t *testing.T) {
 			wantTime:   "09:24:25",
 		},
 		{
+			line:       "2026/12/07 09:24:25 INFO  : META/SYSTEM_INFO-100%.bin: Copied (replaced existing)",
+			wantOK:     true,
+			wantPath:   "META/SYSTEM_INFO-100%.bin",
+			wantAction: "Copied (replaced existing)",
+			wantTime:   "09:24:25",
+		},
+		{
 			line:       "2026/12/07 09:24:26 INFO  : old/temp.bin: Deleted",
 			wantOK:     true,
 			wantPath:   "old/temp.bin",

@@ -1119,6 +1119,24 @@ func (m *Manager) executeRcloneCmdWithTask(ctx context.Context, cancel context.C
 			continue
 		}
 
+		if entry, ok := parseRcloneTransferLine(trim); ok {
+			if entry.Time == "" {
+				entry.Time = tNow.Format("15:04:05")
+			}
+			outMu.Lock()
+			lastProgressAt = tNow
+			outMu.Unlock()
+			m.mu.Lock()
+			if job != nil {
+				job.LastTransferCount++
+				if len(job.LastTransfers) < maxStoredTransfers {
+					job.LastTransfers = append(job.LastTransfers, entry)
+				}
+			}
+			m.mu.Unlock()
+			continue
+		}
+
 		cleanLine := stripRcloneNoticePrefix(trim)
 		if strings.Contains(cleanLine, "Transferred:") || strings.Contains(cleanLine, "ETA") || strings.Contains(cleanLine, "%") {
 			cleanStats := strings.TrimSpace(strings.TrimPrefix(cleanLine, "Transferred:"))
@@ -1142,20 +1160,6 @@ func (m *Manager) executeRcloneCmdWithTask(ctx context.Context, cancel context.C
 			outMu.Lock()
 			lastProgressAt = tNow
 			outMu.Unlock()
-
-			if entry, ok := parseRcloneTransferLine(trim); ok {
-				if entry.Time == "" {
-					entry.Time = tNow.Format("15:04:05")
-				}
-				m.mu.Lock()
-				if job != nil {
-					job.LastTransferCount++
-					if len(job.LastTransfers) < maxStoredTransfers {
-						job.LastTransfers = append(job.LastTransfers, entry)
-					}
-				}
-				m.mu.Unlock()
-			}
 		}
 	}
 
@@ -1217,6 +1221,10 @@ func stripRcloneNoticePrefix(line string) string {
 	return s
 }
 
+var (
+	rcloneLogPrefixRegex = regexp.MustCompile(`^(?:\d{4}[/-]\d{2}[/-]\d{2}\s+(\d{2}:\d{2}:\d{2})\s+)?(?:INFO|NOTICE|WARNING|ERROR)\s*:\s*`)
+)
+
 func parseRcloneTransferLine(line string) (TransferEntry, bool) {
 	s := strings.TrimSpace(line)
 	if s == "" {
@@ -1225,21 +1233,11 @@ func parseRcloneTransferLine(line string) (TransferEntry, bool) {
 
 	var timeStr string
 	// Standard rclone log format: "2026/12/07 09:24:23 INFO  : path/to/file: Copied (new)"
-	if idx := strings.Index(s, "INFO"); idx != -1 {
-		after := strings.TrimSpace(s[idx+len("INFO"):])
-		if strings.HasPrefix(after, ":") {
-			prefix := strings.TrimSpace(s[:idx])
-			if fields := strings.Fields(prefix); len(fields) >= 2 {
-				timeStr = fields[len(fields)-1]
-			}
-			s = strings.TrimSpace(strings.TrimPrefix(after, ":"))
+	if m := rcloneLogPrefixRegex.FindStringSubmatchIndex(s); len(m) >= 4 {
+		if m[2] >= 0 && m[3] > m[2] {
+			timeStr = s[m[2]:m[3]]
 		}
-	} else if idx := strings.Index(s, "NOTICE:"); idx != -1 {
-		prefix := strings.TrimSpace(s[:idx])
-		if fields := strings.Fields(prefix); len(fields) >= 2 {
-			timeStr = fields[len(fields)-1]
-		}
-		s = strings.TrimSpace(s[idx+len("NOTICE:"):])
+		s = strings.TrimSpace(s[m[1]:])
 	}
 
 	// Dry-run lines often look like "NOTICE: path/to/file: Skipped copy as --dry-run is set (size 1.2Gi)"

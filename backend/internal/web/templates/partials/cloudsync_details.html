@@ -64,10 +64,13 @@
       </table>
     </div>
   {{else}}
-    <div style="padding: 1.25rem; border-radius: 6px; background: rgba(30, 41, 59, 0.45); border: 1px solid var(--pf-border-color); text-align: center; font-size: 0.79rem; color: #94a3b8; line-height: 1.5;">
-      No per-file transfer entries recorded for this run yet.
-      <span style="display: block; margin-top: 0.3rem; font-size: 0.73rem; color: #64748b;">
-        Note: Per-file logging starts with runs triggered after updating to this version (or when 0 files needed transfer).
+    <div style="padding: 1.25rem; border-radius: 6px; background: rgba(30, 41, 59, 0.45); border: 1px solid var(--pf-border-color); text-align: center; font-size: 0.79rem; color: #94a3b8; line-height: 1.55;">
+      <strong>No per-file transfer entries recorded for this run yet.</strong>
+      <span style="display: block; margin-top: 0.35rem; font-size: 0.74rem; color: #cbd5e1;">
+        This run finished <em>before</em> the Transfer Log feature was installed (or 0 files needed transfer).
+      </span>
+      <span style="display: block; margin-top: 0.25rem; font-size: 0.73rem; color: #7dd3fc;">
+        Tip: Click <strong>&#8942; &rarr; Dry Run (Test)</strong> on this task in <em>Data Protection &rarr; Cloud Sync</em> to immediately see which files rclone would upload without transferring data.
       </span>
     </div>
   {{end}}
