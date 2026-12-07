@@ -399,6 +399,9 @@ func TestEnterpriseSmbSharePresetsAndRoundTrip(t *testing.T) {
 		"browseable = no",
 		"oplocks = no",
 		"level2 oplocks = no",
+		"strict sync = yes",
+		"aio write size = 0",
+		"aio read size = 0",
 		"smb encrypt = off",
 		"hosts allow = 192.168.2.50 192.168.2.0/24",
 		"force user = niklas",
@@ -422,8 +425,25 @@ func TestEnterpriseSmbSharePresetsAndRoundTrip(t *testing.T) {
 	if parsed == nil {
 		t.Fatal("parseSmbConfigFile returned nil")
 	}
-	if parsed.Preset != "scanner" || !parsed.Disabled || parsed.IsBrowseable() {
-		t.Fatalf("unexpected preset/disabled/browseable round-trip: %+v", parsed)
+	if parsed.Preset != "scanner" || !parsed.Disabled || parsed.IsBrowseable() || !parsed.ImmediateSync {
+		t.Fatalf("unexpected preset/disabled/browseable/immediate_sync round-trip: %+v", parsed)
+	}
+
+	// 1b. Default share with ImmediateSync enabled (e.g. Paperless-ngx Docker consume bind-mount)
+	consumeShare := &SmbShare{
+		Name:          "paperless-consume",
+		Path:          "/mnt/SSD-MIRROR/paperless-ngx/consume",
+		Preset:        "default",
+		ImmediateSync: true,
+	}
+	if err := m.SaveSmb(consumeShare); err != nil {
+		t.Fatalf("SaveSmb(consumeShare) failed: %v", err)
+	}
+	consumeConf := m.generateSmbConfig(consumeShare)
+	for _, want := range []string{"oplocks = no", "level2 oplocks = no", "strict sync = yes", "aio write size = 0", "aio read size = 0"} {
+		if !strings.Contains(consumeConf, want) {
+			t.Errorf("expected %q in immediate_sync share config, got:\n%s", want, consumeConf)
+		}
 	}
 	if !parsed.RecycleBin || !parsed.VetoFiles || parsed.SmbEncrypt != "off" {
 		t.Fatalf("unexpected VFS/encrypt round-trip: %+v", parsed)

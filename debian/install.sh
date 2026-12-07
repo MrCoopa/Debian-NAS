@@ -184,6 +184,15 @@ for sr in /sys/class/scsi_disk/*/allow_restart; do [ -f "$sr" ] && echo 1 > "$sr
 if [ -f /sys/module/zfs/parameters/zfs_vdev_failfast_mask ]; then
   echo 0 > /sys/module/zfs/parameters/zfs_vdev_failfast_mask 2>/dev/null || true
 fi
+
+# 7. Host-Inotify-Limits erhöhen (wichtig für Docker Bind-Mounts wie Paperless-ngx / Immich + SMB-Events)
+cat << 'EOF' > /etc/sysctl.d/99-debian-nas-inotify.conf
+# Managed by Debian NAS - ensure Docker/Paperless/SMB host inotify events remain reliable
+fs.inotify.max_user_watches = 1048576
+fs.inotify.max_user_instances = 1024
+fs.inotify.max_queued_events = 65536
+EOF
+sysctl -p /etc/sysctl.d/99-debian-nas-inotify.conf 2>/dev/null || true
 mkdir -p /etc/modprobe.d
 if [ -f /etc/modprobe.d/zfs.conf ]; then
   if ! grep -q "zfs_vdev_failfast_mask" /etc/modprobe.d/zfs.conf; then

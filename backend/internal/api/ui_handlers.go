@@ -91,6 +91,7 @@ type ViewData struct {
 	CloudJobDetails  *cloudsync.SyncJob
 	CloudRemotes     []cloudsync.Remote
 	NetworkConfigs   []system.NetworkInterfaceConfig
+	Inotify          system.InotifyStatus
 	TLSStatus        system.TLSStatus
 	ServiceLogUnit   string
 	ServiceLogsText  string
@@ -352,8 +353,14 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 	}
 
 	var netConfigs []system.NetworkInterfaceConfig
-	if mask.system && s.sys != nil {
-		netConfigs = s.sys.ListNetworkConfigs()
+	var inotifyStat system.InotifyStatus
+	if s.sys != nil {
+		if mask.system || mask.shares {
+			inotifyStat = s.sys.GetInotifyStatus()
+		}
+		if mask.system {
+			netConfigs = s.sys.ListNetworkConfigs()
+		}
 	}
 
 	var users []shares.StorageUser
@@ -406,6 +413,7 @@ func (s *Server) buildPartialViewData(mask viewFetchMask, req ...*http.Request) 
 		ReplicationTasks:  replTasks,
 		ReplicationSSHKey: replSSHKey,
 		NetworkConfigs:    netConfigs,
+		Inotify:           inotifyStat,
 		TLSStatus:         system.BuildTLSStatus(s.cfg),
 		CloudJobs:       cloudJobs,
 		CloudRemotes:    cloudRemotes,
@@ -1573,6 +1581,7 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		defABE := false
 		defRecycle := false
 		defVeto := false
+		defImmediateSync := false
 		defDisabled := false
 		defPreset := "default"
 		defEncrypt := "default"
@@ -1587,6 +1596,7 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 			defABE = existingShare.AccessBasedEnum
 			defRecycle = existingShare.RecycleBin
 			defVeto = existingShare.VetoFiles
+			defImmediateSync = existingShare.ImmediateSync
 			defDisabled = existingShare.Disabled
 			if existingShare.Preset != "" {
 				defPreset = existingShare.Preset
@@ -1606,6 +1616,7 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		accessBasedEnum := parseFormBool("access_based_enum", defABE)
 		recycleBin := parseFormBool("recycle_bin", defRecycle)
 		vetoFiles := parseFormBool("veto_files", defVeto)
+		immediateSync := parseFormBool("immediate_sync", defImmediateSync)
 
 		disabled := defDisabled
 		if _, hasEnabled := r.Form["enabled"]; hasEnabled {
@@ -1672,6 +1683,7 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 			AccessBasedEnum: accessBasedEnum,
 			RecycleBin:      recycleBin,
 			VetoFiles:       vetoFiles,
+			ImmediateSync:   immediateSync,
 			SmbEncrypt:      smbEncrypt,
 			HostsAllow:      hostsAllow,
 			HostsDeny:       hostsDeny,

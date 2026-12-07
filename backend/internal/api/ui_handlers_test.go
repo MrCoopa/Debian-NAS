@@ -1950,7 +1950,7 @@ func TestUI_EnterpriseSmbServiceAndShareLifecycle(t *testing.T) {
 	saveRR := httptest.NewRecorder()
 	handler.ServeHTTP(saveRR, saveReq)
 	body := saveRR.Body.String()
-	for _, want := range []string{"PrinterScans", `\\NAS-MAIN\PrinterScans`, "🖨️ Scanner", "♻️ Recycle", "🛡️ ABE", "🙈 Hidden", "🌐 IP Filter", "milena (RO)", "owner: niklas"} {
+	for _, want := range []string{"PrinterScans", `\\NAS-MAIN\PrinterScans`, "🖨️ Scanner", "♻️ Recycle", "🛡️ ABE", "🙈 Hidden", "🌐 IP Filter", "⚡ Inotify / No-Cache", "Inotify: 1048576 watches", "milena (RO)", "owner: niklas"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected %q in rendered shares_list.html, got:\n%s", want, body)
 		}

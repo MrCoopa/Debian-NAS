@@ -57,6 +57,11 @@
           🖨️ Scanner Auth (NTLMv1)
         </span>
         {{end}}
+        {{if .Inotify.MaxUserWatches}}
+        <span class="badge font-mono" style="background: {{if .Inotify.Healthy}}rgba(16,185,129,0.14){{else}}rgba(245,158,11,0.16){{end}}; color: {{if .Inotify.Healthy}}#6ee7b7{{else}}#fcd34d{{end}}; border: 1px solid {{if .Inotify.Healthy}}rgba(16,185,129,0.3){{else}}rgba(245,158,11,0.34){{end}}; font-size: 0.72rem; padding: 2px 7px;" title="Host fs.inotify limits: {{.Inotify.MaxUserWatches}} watches / {{.Inotify.MaxUserInstances}} instances / {{.Inotify.MaxQueuedEvents}} queue">
+          🔔 Inotify: {{.Inotify.MaxUserWatches}} watches
+        </span>
+        {{end}}
       </div>
       <div class="toolbar-actions">
         <button type="button" class="btn btn-secondary btn-sm" @click="smbGlobalOpen = !smbGlobalOpen">
@@ -242,6 +247,9 @@
               {{if $s.HostsAllow}}
               <span class="badge font-mono" style="background: rgba(245,158,11,0.15); color: #fcd34d; border: 1px solid rgba(245,158,11,0.32); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Allowed Hosts: {{$s.HostsAllow}}">🌐 IP Filter</span>
               {{end}}
+              {{if or $s.ImmediateSync (eq $s.Preset "scanner")}}
+              <span class="badge font-mono" style="background: rgba(16,185,129,0.14); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="oplocks = no · strict sync = yes · aio = 0 (Immediate Docker / Inotify IN_CLOSE_WRITE)">⚡ Inotify / No-Cache</span>
+              {{end}}
             </div>
           </td>
           <td>
@@ -294,6 +302,7 @@
                 data-abe="{{$s.AccessBasedEnum}}"
                 data-recycle="{{$s.RecycleBin}}"
                 data-veto="{{$s.VetoFiles}}"
+                data-immediate-sync="{{$s.ImmediateSync}}"
                 data-encrypt="{{$s.SmbEncrypt}}"
                 data-hosts-allow="{{$s.HostsAllow}}"
                 data-hosts-deny="{{$s.HostsDeny}}"

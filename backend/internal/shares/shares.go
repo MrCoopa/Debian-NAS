@@ -50,6 +50,7 @@ type SmbShare struct {
 	TimeMachine     bool     `json:"time_machine"`                // macOS Time Machine support
 	RecycleBin      bool     `json:"recycle_bin,omitempty"`       // vfs_recycle (.recycle/%U)
 	VetoFiles       bool     `json:"veto_files,omitempty"`        // hide ._*, .DS_Store, Thumbs.db
+	ImmediateSync   bool     `json:"immediate_sync,omitempty"`    // oplocks=no, strict sync=yes, aio=0 (Docker/Paperless/Scanner inotify)
 	SmbEncrypt      string   `json:"smb_encrypt,omitempty"`       // "default", "desired", "required", "off"
 	HostsAllow      string   `json:"hosts_allow,omitempty"`       // IP / CIDR allowlist (e.g. scanner IP)
 	HostsDeny       string   `json:"hosts_deny,omitempty"`        // IP / CIDR denylist
@@ -678,6 +679,10 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 			if val != "" {
 				share.VetoFiles = true
 			}
+		case "oplocks":
+			if bVal, ok := parseSmbBool(val); ok && !bVal {
+				share.ImmediateSync = true
+			}
 		case "smb encrypt":
 			share.SmbEncrypt = strings.ToLower(val)
 		case "hosts allow":
@@ -775,6 +780,8 @@ func isManagedSmbGlobalLine(lower string) bool {
 		"max open files",
 		"aio read size",
 		"aio write size",
+		"change notify",
+		"kernel change notify",
 		"use sendfile",
 		"min receivefile size",
 		"getwd cache",
@@ -1247,10 +1254,15 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   map system = no\n")
 	sb.WriteString("   map readonly = no\n")
 	sb.WriteString("   strict locking = no\n")
-	if preset == "scanner" {
-		// Embedded MFP/scanner SMB clients frequently stall or corrupt multi-page PDF assembly if oplocks are active.
+	sb.WriteString("   strict sync = yes\n")
+	if preset == "scanner" || s.ImmediateSync {
+		// Disable SMB oplocks/SMB2 leases & async I/O buffering so smbd flushes and closes files immediately,
+		// ensuring embedded MFP scanners succeed AND host/Docker inotify (e.g. Paperless consume) receives IN_CLOSE_WRITE without delay.
 		sb.WriteString("   oplocks = no\n")
 		sb.WriteString("   level2 oplocks = no\n")
+		sb.WriteString("   aio read size = 0\n")
+		sb.WriteString("   aio write size = 0\n")
+		sb.WriteString("   delete readonly = yes\n")
 	} else {
 		sb.WriteString("   oplocks = yes\n")
 		sb.WriteString("   level2 oplocks = yes\n")

@@ -221,7 +221,7 @@
           name: '', origName: '', path: '', origPath: '', comment: '',
           preset: 'default', time_machine: false, proto: 'smb', access: 'restricted',
           allowed_clients: '*', users: [], ro_users: [],
-          browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false,
+          browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false, immediate_sync: false,
           smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
           perm_mode: '0664:2775', enabled: true,
           nfs_preset: 'default', nfs_comment: '', sync_mode: 'sync', squash_mode: 'no_root_squash',
@@ -295,26 +295,31 @@
             this.shareForm.smb_encrypt = 'off';
             this.shareForm.perm_mode = '0664:2775';
             this.shareForm.veto_files = true;
+            this.shareForm.immediate_sync = true;
             this.showSmbAdvanced = true;
           } else if (preset === 'private') {
             this.shareForm.access = 'restricted';
             this.shareForm.perm_mode = '0660:2770';
             this.shareForm.access_based_enum = true;
             this.shareForm.veto_files = true;
+            this.shareForm.immediate_sync = false;
             this.showSmbAdvanced = true;
           } else if (preset === 'timemachine') {
             this.shareForm.access = 'restricted';
             this.shareForm.time_machine = true;
             this.shareForm.perm_mode = '0660:2770';
             this.shareForm.smb_encrypt = 'default';
+            this.shareForm.immediate_sync = false;
           } else if (preset === 'readonly') {
             this.shareForm.access = 'readonly';
             this.shareForm.perm_mode = '0644:0755';
+            this.shareForm.immediate_sync = false;
           } else {
             if (this.shareForm.access === 'readonly') this.shareForm.access = 'restricted';
             this.shareForm.perm_mode = '0664:2775';
             this.shareForm.smb_encrypt = 'default';
             this.shareForm.access_based_enum = false;
+            this.shareForm.immediate_sync = false;
           }
         },
         setTab(tab) {
@@ -817,7 +822,7 @@
             name: name || '', origName: '', path: targetPath, origPath: '', comment: '',
             preset: 'default', time_machine: false, proto: proto || 'smb', access: 'restricted',
             allowed_clients: '*', users: [], ro_users: [],
-            browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false,
+            browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false, immediate_sync: false,
             smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
             perm_mode: '0664:2775', enabled: true,
             nfs_preset: 'default', nfs_comment: '', sync_mode: 'sync', squash_mode: 'no_root_squash',
@@ -859,6 +864,7 @@
           const abe = Boolean(ds && ds.abe === 'true');
           const recycle = Boolean(ds && ds.recycle === 'true');
           const veto = Boolean(ds && ds.veto === 'true');
+          const immediateSync = Boolean((ds && ds.immediateSync === 'true') || preset === 'scanner');
           const smbEncrypt = (ds && ds.encrypt) ? ds.encrypt : 'default';
           const hostsAllow = (ds && ds.hostsAllow) ? ds.hostsAllow : '';
           const hostsDeny = (ds && ds.hostsDeny) ? ds.hostsDeny : '';
@@ -868,7 +874,7 @@
           this.isEditingShare = true;
           this.shareFormError = '';
           this.showSmbAdvanced = Boolean(
-            preset === 'scanner' || preset === 'private' || !browseable || abe || recycle || veto ||
+            preset === 'scanner' || preset === 'private' || !browseable || abe || recycle || veto || immediateSync ||
             (smbEncrypt && smbEncrypt !== 'default') || hostsAllow || hostsDeny || forceUser || !enabled || permMode !== '0664:2775'
           );
           this.shareForm = {
@@ -888,6 +894,7 @@
             access_based_enum: abe,
             recycle_bin: recycle,
             veto_files: veto,
+            immediate_sync: immediateSync,
             smb_encrypt: smbEncrypt,
             hosts_allow: hostsAllow,
             hosts_deny: hostsDeny,

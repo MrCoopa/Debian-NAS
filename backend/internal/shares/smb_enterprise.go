@@ -382,6 +382,8 @@ func buildManagedGlobalOpts(cfg SmbGlobalConfig) []string {
 		"   max open files = 65535",
 		"   aio read size = 1",
 		"   aio write size = 1",
+		"   change notify = yes",
+		"   kernel change notify = yes",
 		"   use sendfile = yes",
 		"   getwd cache = yes",
 		"   load printers = no",
@@ -459,6 +461,7 @@ func normalizeSmbShareOptions(s *SmbShare) error {
 		}
 	case "scanner":
 		s.TimeMachine = false
+		s.ImmediateSync = true
 		if s.SmbEncrypt == "" {
 			s.SmbEncrypt = "off"
 		}

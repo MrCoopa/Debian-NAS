@@ -50,7 +50,7 @@
       <!-- Contextual Scanner Guidance Banner -->
       <div x-show="shareForm.proto === 'smb' && shareForm.preset === 'scanner'" x-cloak
            style="margin-bottom: 0.85rem; padding: 0.65rem 0.8rem; border-radius: 5px; background: rgba(14, 165, 233, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); font-size: 0.76rem; line-height: 1.45; color: #bae6fd;">
-        <strong>🖨️ Scan-to-SMB Profile Active:</strong> Disables opportunistic file locks (<code>oplocks = no</code>) and per-share SMB3 encryption so embedded MFP firmware (Brother, Kyocera, Canon, HP, Ricoh, Epson) can assemble multi-page PDFs cleanly.
+        <strong>🖨️ Scan-to-SMB Profile Active:</strong> Disables opportunistic file locks (<code>oplocks = no</code>), disables SMB async buffering (<code>aio = 0</code>), enforces <code>strict sync = yes</code>, and disables per-share SMB3 encryption so embedded MFPs (Brother, Kyocera, Canon, HP, Ricoh, Epson) and Docker <code>inotify</code> watchers (e.g. Paperless-ngx <code>consume</code>) receive immediate <code>IN_CLOSE_WRITE</code> events.
         <span class="text-dim" style="display: block; margin-top: 0.2rem;">Tip: If your printer/scanner fails authentication, enable <strong>Allow NTLMv1 Auth</strong> in the <em>SMB Service &amp; Windows Discovery</em> card on the Shares page.</span>
       </div>
 
@@ -162,6 +162,7 @@
       <!-- Hidden Advanced Bindings (always submitted for SMB even if Advanced panel is collapsed) -->
       <input type="hidden" name="access_based_enum" :value="shareForm.access_based_enum ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
       <input type="hidden" name="veto_files" :value="shareForm.veto_files ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+      <input type="hidden" name="immediate_sync" :value="shareForm.immediate_sync ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
 
       <!-- Collapsible Enterprise / Advanced SMB Options -->
       <div x-show="shareForm.proto === 'smb'" style="margin-bottom: 0.85rem; border: 1px solid var(--pf-border-color); border-radius: 5px; background: rgba(15, 23, 42, 0.35);">
@@ -226,6 +227,14 @@
             <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
               <input type="checkbox" x-model="shareForm.veto_files" style="width: auto; margin: 0;">
               <span>Hide/Block OS Clutter (<code>.DS_Store</code>, <code>Thumbs.db</code>, <code>._*</code>)</span>
+            </label>
+
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; grid-column: 1 / -1;">
+              <input type="checkbox" x-model="shareForm.immediate_sync" style="width: auto; margin: 2px 0 0 0;">
+              <span>
+                <strong>Instant Host / Docker Inotify Sync</strong> (<code>oplocks = no</code>, <code>strict sync = yes</code>, <code>aio = 0</code>)
+                <span class="text-dim" style="display: block; font-size: 0.69rem;">Recommended for Docker bind-mounts (e.g. Paperless-ngx <code>consume</code>) &amp; scanners so <code>IN_CLOSE_WRITE</code> fires immediately without SMB caching delay.</span>
+              </span>
             </label>
           </div>
         </div>

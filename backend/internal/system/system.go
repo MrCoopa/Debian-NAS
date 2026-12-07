@@ -42,6 +42,7 @@ type SystemStatus struct {
 	NetworkIO    NetworkIOInfo   `json:"network_io"`
 	DiskIO       DiskIOInfo      `json:"disk_io"`
 	ZfsArc       ZfsArcConfig    `json:"zfs_arc"`
+	Inotify      InotifyStatus   `json:"inotify"`
 	Services     []ServiceStatus `json:"services"`
 	LastUpdated  time.Time       `json:"last_updated"`
 }
@@ -163,9 +164,11 @@ type Collector struct {
 	// OpenZFS ARC paths & mock overrides
 	arcStatsPath    string
 	arcParamsDir    string
-	arcModprobePath string
-	memInfoPath     string
-	mockArcMax      uint64
+	arcModprobePath   string
+	memInfoPath       string
+	inotifyProcDir    string
+	inotifySysctlPath string
+	mockArcMax        uint64
 	mockArcMin      uint64
 	powerExecFn     func(action string) error
 }
@@ -199,6 +202,7 @@ func NewCollector(mockMode bool) *Collector {
 	// Initial reading to prime delta counters
 	if !c.mockMode {
 		_ = c.ApplyPersistedArcOnStartup()
+		_ = c.EnsureInotifyLimits()
 		c.lastCPUStat = c.readCPUStatSnapshot()
 		c.lastNetStat = c.readNetStatSnapshot()
 	}
@@ -348,6 +352,7 @@ func (c *Collector) getLinuxStatus(daemonMB float64) *SystemStatus {
 			Devices:   devMap,
 		},
 		ZfsArc:      arcCfg,
+		Inotify:     c.GetInotifyStatus(),
 		Services:    c.servicesCache,
 		LastUpdated: now,
 	}
@@ -466,6 +471,7 @@ func (c *Collector) getMockStatus(daemonMB float64) *SystemStatus {
 			},
 		},
 		ZfsArc:      arcCfg,
+		Inotify:     c.GetInotifyStatus(),
 		Services:    c.collectServices(),
 		LastUpdated: time.Now(),
 	}
