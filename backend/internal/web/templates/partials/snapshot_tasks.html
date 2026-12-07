@@ -136,13 +136,6 @@
 
   <div style="padding: 0.85rem 1.25rem; border-top: 1px solid #282828; display: flex; flex-wrap: wrap; gap: 0.65rem; background: #1e1e1e;">
     <button type="button"
-            @click="$dispatch('show-toast', { message: 'VMware Snapshot Integration is optional: requires vCenter or Proxmox QEMU Guest Agent credentials to quiesce VM filesystems before ZFS snapshots.', type: 'info' })"
-            style="background: #383838; color: #f1f5f9; border: 1px solid #484848; padding: 0.45rem 0.9rem; font-size: 0.83rem; font-weight: 500; border-radius: 3px; cursor: pointer; transition: background 0.15s;"
-            onmouseover="this.style.background='#474747'"
-            onmouseout="this.style.background='#383838'">
-      VMware Snapshot Integration
-    </button>
-    <button type="button"
             onclick="document.getElementById('snapshots-container')?.scrollIntoView({ behavior: 'smooth', block: 'start' })"
             style="background: #383838; color: #f1f5f9; border: 1px solid #484848; padding: 0.45rem 0.9rem; font-size: 0.83rem; font-weight: 500; border-radius: 3px; cursor: pointer; transition: background 0.15s;"
             onmouseover="this.style.background='#474747'"
