@@ -192,7 +192,7 @@
         <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
       </svg>
       <input type="text" x-model="datasetSearch" placeholder="Search" class="tn-search-input" />
-      <button type="button" x-show="datasetSearch.length > 0" @click="datasetSearch = ''" class="tn-search-clear" style="display: none;" :style="datasetSearch.length > 0 ? 'display: block;' : 'display: none;'">&times;</button>
+      <button type="button" x-show="datasetSearch.length > 0" x-cloak @click="datasetSearch = ''" class="tn-search-clear">&times;</button>
     </div>
 
     <!-- Datasets Tree Table -->
@@ -229,8 +229,7 @@
                   data-dataset="{{$ds.Name}}"
                   x-show="isDatasetVisible($el.dataset.dataset)"
                   @click="datasetSelected = $el.dataset.dataset"
-                  :class="{ 'is-selected': datasetSelected === $el.dataset.dataset }"
-                  :style="datasetSelected === $el.dataset.dataset ? 'border-left: 3px solid #008be5;' : 'border-left: 3px solid transparent;'">
+                  :class="{ 'is-selected': datasetSelected === $el.dataset.dataset }">
                 
                 <!-- Dataset Column with Hierarchical Indentation, Expand/Collapse & Icons -->
                 <td style="padding-left: calc(0.75rem + {{mul $depth 28}}px);">

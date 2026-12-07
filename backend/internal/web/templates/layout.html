@@ -350,7 +350,7 @@
         datasetCollapsed: {},
         datasetSelected: '',
         toggleDataset(name) {
-          this.datasetCollapsed[name] = !this.datasetCollapsed[name];
+          this.datasetCollapsed = Object.assign({}, this.datasetCollapsed, { [name]: !this.datasetCollapsed[name] });
         },
         isDatasetCollapsed(name) {
           return !!this.datasetCollapsed[name];
