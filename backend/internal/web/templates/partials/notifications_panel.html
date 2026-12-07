@@ -197,7 +197,7 @@
         {{if .RunningJobs}}
           <div style="display: flex; flex-direction: column; gap: 0.45rem; margin-bottom: 0.7rem;">
             {{range $j := .RunningJobs}}
-              <div @click="setTab('{{if $j.TargetTab}}{{$j.TargetTab}}{{else}}protection{{end}}'); notifOpen = false"
+              <div {{if $j.JobID}}@click="openCloudJobDetails('{{$j.JobID}}'); notifOpen = false" title="Click to view transferred files"{{else}}@click="setTab('{{if $j.TargetTab}}{{$j.TargetTab}}{{else}}protection{{end}}'); notifOpen = false"{{end}}
                    style="cursor: pointer; padding: 0.55rem 0.7rem; border-radius: 6px; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.35);">
                 <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
                   <div style="display: flex; align-items: center; gap: 0.45rem;">
@@ -235,7 +235,7 @@
         {{if .CompletedJobs}}
           <div style="display: flex; flex-direction: column; gap: 0.35rem;">
             {{range $j := .CompletedJobs}}
-              <div @click="setTab('{{if $j.TargetTab}}{{$j.TargetTab}}{{else}}protection{{end}}'); notifOpen = false"
+              <div {{if $j.JobID}}@click="openCloudJobDetails('{{$j.JobID}}'); notifOpen = false" title="Click to view uploaded / modified files"{{else}}@click="setTab('{{if $j.TargetTab}}{{$j.TargetTab}}{{else}}protection{{end}}'); notifOpen = false"{{end}}
                    style="cursor: pointer; padding: 0.48rem 0.65rem; border-radius: 6px; background: #252529; border: 1px solid {{if eq $j.State "FAILED"}}rgba(239, 68, 68, 0.4){{else}}#333336{{end}};">
                 <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
                   <div style="display: flex; align-items: center; gap: 0.4rem; overflow: hidden;">
@@ -256,8 +256,11 @@
                     </span>
                   </div>
                 </div>
-                <div style="font-size: 0.71rem; color: #9ca3af; margin-top: 3px; font-family: monospace;">
-                  {{$j.Detail}}
+                <div style="font-size: 0.71rem; color: #9ca3af; margin-top: 3px; font-family: monospace; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
+                  <span style="overflow: hidden; text-overflow: ellipsis;">{{$j.Detail}}</span>
+                  {{if $j.JobID}}
+                    <span style="flex-shrink: 0; font-size: 0.65rem; color: #7dd3fc;">&#128269; Files</span>
+                  {{end}}
                 </div>
               </div>
             {{end}}

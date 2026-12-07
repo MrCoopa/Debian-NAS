@@ -60,7 +60,7 @@ Ein kompromisslos schnelles, leichtgewichtiges NAS-Betriebssystem-Frontend und D
   * 100% Linux-nativ & ohne Docker-Overhead.
   * Hetzner Storage Box (SFTP), S3, B2, WebDAV, Google Drive, OneDrive.
   * Zero-Knowledge Client-Side Encryption (`rclone crypt` mit Passphrase + Master Salt `password2`, voll kompatibel zu TrueNAS) & wählbare Filename Encryption (`standard`, `obfuscate`, `off`) inkl. **1-Klick „Restore from Cloud“**.
-  * Freie Cronjob-Planung (`m h dom mon dow`) inkl. Presets, automatischer `SIGINT`-/`SIGKILL`-Stall-Überwachung (bei 0 B/s SFTP-Hängern) und benutzerdefinierter Remote-Pfade.
+  * Freie Cronjob-Planung (`m h dom mon dow`) inkl. Presets, automatischer `SIGINT`-/`SIGKILL`-Stall-Überwachung (bei 0 B/s SFTP-Hängern), benutzerdefinierter Remote-Pfade sowie ein **klickbares Datei-Transfer-Log pro Job** (im Notification-Center und in der Cloud-Sync-Tabelle), das genau zeigt, welche Dateien hochgeladen, ersetzt oder gelöscht wurden.
 
 ---
 

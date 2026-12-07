@@ -1,0 +1,15 @@
+<div class="modal-backdrop" x-show="openCloudDetailsModal" x-cloak @mousedown="handleBackdropMouseDown($event)" @mouseup="handleBackdropMouseUp($event, () => openCloudDetailsModal = false)">
+  <div class="modal-box" style="max-width: 760px; width: 95vw; max-height: 88vh; display: flex; flex-direction: column;">
+    <div class="modal-header">
+      <h3>Cloud Sync Transfer Log</h3>
+      <button type="button" class="modal-close" @click="openCloudDetailsModal = false">&times;</button>
+    </div>
+    <div id="cloudsync-details-body" style="overflow-y: auto; flex: 1; padding-right: 0.15rem;">
+      <div class="text-dim" style="padding: 1.5rem; text-align: center;">Loading transfer log...</div>
+    </div>
+    <div class="modal-actions" style="margin-top: 0.85rem;">
+      <button type="button" class="btn btn-secondary" @click="if (cloudDetailsJobId) openCloudJobDetails(cloudDetailsJobId)">&#8635; Refresh</button>
+      <button type="button" class="btn btn-primary" @click="openCloudDetailsModal = false">Close</button>
+    </div>
+  </div>
+</div>

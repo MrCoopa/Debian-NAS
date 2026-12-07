@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"debian-nas/internal/cloudsync"
 	"debian-nas/internal/config"
@@ -2035,6 +2036,48 @@ func TestUI_EnterpriseSmbServiceAndShareLifecycle(t *testing.T) {
 		t.Fatalf("expected Disabled badge after NFS toggle, got status=%d", nfsTogRR.Code)
 	}
 }
+
+func TestUI_CloudSyncTransferDetailsModalAndAPI(t *testing.T) {
+	srv := createTestServer(t)
+	handler := srv.Routes()
+
+	jobs, err := srv.cloudsync.ListJobs()
+	if err != nil || len(jobs) == 0 {
+		t.Fatalf("expected mock cloud sync jobs, got %d err=%v", len(jobs), err)
+	}
+	jobID := jobs[0].ID
+
+	// Trigger mock job run to populate LastTransfers
+	if err := srv.cloudsync.TriggerJob(jobID); err != nil {
+		t.Fatalf("TriggerJob failed: %v", err)
+	}
+	time.Sleep(1150 * time.Millisecond)
+
+	// 1. JSON API /api/v1/cloudsync/jobs/details
+	apiReq := httptest.NewRequest("GET", "/api/v1/cloudsync/jobs/details?id="+url.QueryEscape(jobID), nil)
+	apiRR := httptest.NewRecorder()
+	handler.ServeHTTP(apiRR, apiReq)
+	if apiRR.Code != http.StatusOK || !strings.Contains(apiRR.Body.String(), `"last_transfers"`) || !strings.Contains(apiRR.Body.String(), "vm-101-disk-0.qcow2") {
+		t.Fatalf("GET /api/v1/cloudsync/jobs/details mismatch: status=%d body=%s", apiRR.Code, apiRR.Body.String())
+	}
+
+	// 2. UI partial /ui/partials/modals/cloudsync_details
+	uiReq := httptest.NewRequest("GET", "/ui/partials/modals/cloudsync_details?id="+url.QueryEscape(jobID), nil)
+	uiRR := httptest.NewRecorder()
+	handler.ServeHTTP(uiRR, uiReq)
+	if uiRR.Code != http.StatusOK || !strings.Contains(uiRR.Body.String(), "vm-101-disk-0.qcow2") || !strings.Contains(uiRR.Body.String(), "Copied (replaced existing)") {
+		t.Fatalf("GET /ui/partials/modals/cloudsync_details mismatch: status=%d body=%s", uiRR.Code, uiRR.Body.String())
+	}
+
+	// 3. Notifications panel renders clickable JobID
+	notifReq := httptest.NewRequest("GET", "/ui/partials/notifications", nil)
+	notifRR := httptest.NewRecorder()
+	handler.ServeHTTP(notifRR, notifReq)
+	if notifRR.Code != http.StatusOK || !strings.Contains(notifRR.Body.String(), "openCloudJobDetails('"+jobID+"')") {
+		t.Fatalf("notifications panel missing clickable openCloudJobDetails for %s", jobID)
+	}
+}
+
 
 
 

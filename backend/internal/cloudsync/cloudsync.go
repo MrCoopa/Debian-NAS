@@ -106,30 +106,40 @@ func (req CreateRemoteRequest) DetailsSummary() string {
 	}
 }
 
+type TransferEntry struct {
+	Path   string `json:"path"`
+	Action string `json:"action"` // e.g. "Copied (new)", "Copied (replaced existing)", "Deleted", "Moved"
+	Time   string `json:"time,omitempty"`
+}
+
+const maxStoredTransfers = 500
+
 type SyncJob struct {
-	ID                 string        `json:"id"`
-	Name               string        `json:"name"`
-	Description        string        `json:"description,omitempty"`
-	SourcePath         string        `json:"source_path"`                 // e.g. "/mnt/DATA"
-	RemoteTarget       string        `json:"remote_target"`               // e.g. "hetzner_storagebox:backup/DATA"
-	RemoteCredential   string        `json:"remote_credential,omitempty"` // e.g. "hetzner_storagebox"
-	RemotePath         string        `json:"remote_path,omitempty"`       // e.g. "backup/DATA"
-	Direction          SyncDirection `json:"direction"`
-	TransferMode       TransferMode  `json:"transfer_mode,omitempty"` // SYNC, COPY, MOVE
-	DryRun             bool          `json:"dry_run,omitempty"`
-	EncryptionEnabled  bool          `json:"encryption_enabled,omitempty"`
-	EncryptionPassword string        `json:"encryption_password,omitempty"`
-	EncryptionSalt     string        `json:"encryption_salt,omitempty"`
-	FilenameEncryption string        `json:"filename_encryption,omitempty"` // "standard", "off", "obfuscate"
-	Schedule           string        `json:"schedule"`                      // e.g. "0 3 45 * *"
-	FrequencyText      string        `json:"frequency_text,omitempty"`
-	NextRunText        string        `json:"next_run_text,omitempty"`
-	LastRunText        string        `json:"last_run_text,omitempty"`
-	BandwidthLimit     string        `json:"bandwidth_limit"` // e.g. "50M"
-	Status             JobStatus     `json:"status"`
-	LastRun            time.Time     `json:"last_run"`
-	LastMessage        string        `json:"last_message"`
-	Enabled            bool          `json:"enabled"`
+	ID                 string          `json:"id"`
+	Name               string          `json:"name"`
+	Description        string          `json:"description,omitempty"`
+	SourcePath         string          `json:"source_path"`                 // e.g. "/mnt/DATA"
+	RemoteTarget       string          `json:"remote_target"`               // e.g. "hetzner_storagebox:backup/DATA"
+	RemoteCredential   string          `json:"remote_credential,omitempty"` // e.g. "hetzner_storagebox"
+	RemotePath         string          `json:"remote_path,omitempty"`       // e.g. "backup/DATA"
+	Direction          SyncDirection   `json:"direction"`
+	TransferMode       TransferMode    `json:"transfer_mode,omitempty"` // SYNC, COPY, MOVE
+	DryRun             bool            `json:"dry_run,omitempty"`
+	EncryptionEnabled  bool            `json:"encryption_enabled,omitempty"`
+	EncryptionPassword string          `json:"encryption_password,omitempty"`
+	EncryptionSalt     string          `json:"encryption_salt,omitempty"`
+	FilenameEncryption string          `json:"filename_encryption,omitempty"` // "standard", "off", "obfuscate"
+	Schedule           string          `json:"schedule"`                      // e.g. "0 3 45 * *"
+	FrequencyText      string          `json:"frequency_text,omitempty"`
+	NextRunText        string          `json:"next_run_text,omitempty"`
+	LastRunText        string          `json:"last_run_text,omitempty"`
+	BandwidthLimit     string          `json:"bandwidth_limit"` // e.g. "50M"
+	Status             JobStatus       `json:"status"`
+	LastRun            time.Time       `json:"last_run"`
+	LastMessage        string          `json:"last_message"`
+	LastTransfers      []TransferEntry `json:"last_transfers,omitempty"`
+	LastTransferCount  int             `json:"last_transfer_count,omitempty"`
+	Enabled            bool            `json:"enabled"`
 }
 
 func (j *SyncJob) GetTarget() string {
@@ -805,6 +815,8 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 	m.running[jobID] = rt
 
 	job.Status = StatusRunning
+	job.LastTransfers = nil
+	job.LastTransferCount = 0
 	if forceRestorePull {
 		job.LastMessage = "Restore from cloud in progress..."
 	} else if effectiveDryRun {
@@ -852,10 +864,25 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			curJob.LastRun = time.Now()
 			if forceRestorePull {
 				curJob.LastMessage = "Restore completed: files restored from cloud"
+				curJob.LastTransfers = []TransferEntry{
+					{Path: "Documents/Tax_2025.pdf", Action: "Copied (new)", Time: time.Now().Format("15:04:05")},
+					{Path: "Photos/2026-12/IMG_1024.jpg", Action: "Copied (replaced existing)", Time: time.Now().Format("15:04:05")},
+				}
+				curJob.LastTransferCount = len(curJob.LastTransfers)
 			} else if effectiveDryRun {
 				curJob.LastMessage = "Dry run completed: 0 bytes modified (Trial)"
+				curJob.LastTransfers = []TransferEntry{
+					{Path: "Backups/db_dump.sql.zst", Action: "Skipped copy (dry-run)", Time: time.Now().Format("15:04:05")},
+				}
+				curJob.LastTransferCount = len(curJob.LastTransfers)
 			} else {
 				curJob.LastMessage = "Completed: 324 MB transferred"
+				curJob.LastTransfers = []TransferEntry{
+					{Path: "Backups/vm-101-disk-0.qcow2", Action: "Copied (replaced existing)", Time: time.Now().Format("15:04:05")},
+					{Path: "Documents/Invoices/2026-12.pdf", Action: "Copied (new)", Time: time.Now().Format("15:04:05")},
+					{Path: "Temp/old_cache.tmp", Action: "Deleted", Time: time.Now().Format("15:04:05")},
+				}
+				curJob.LastTransferCount = len(curJob.LastTransfers)
 			}
 			lastMsg := curJob.LastMessage
 			m.saveJobsConfig()
@@ -921,7 +948,7 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 		if jobSnap.BandwidthLimit != "" && jobSnap.BandwidthLimit != "0" {
 			args = append(args, "--bwlimit", jobSnap.BandwidthLimit)
 		}
-		args = append(args, "--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE")
+		args = append(args, "-v", "--stats", "2s", "--stats-one-line", "--stats-log-level", "NOTICE")
 
 		cmd := exec.CommandContext(ctx, "rclone", args...)
 		outStr, stalledReason, err := m.executeRcloneCmdWithTask(ctx, cancel, jobID, job, rt, cmd, forceRestorePull)
@@ -1115,6 +1142,20 @@ func (m *Manager) executeRcloneCmdWithTask(ctx context.Context, cancel context.C
 			outMu.Lock()
 			lastProgressAt = tNow
 			outMu.Unlock()
+
+			if entry, ok := parseRcloneTransferLine(trim); ok {
+				if entry.Time == "" {
+					entry.Time = tNow.Format("15:04:05")
+				}
+				m.mu.Lock()
+				if job != nil {
+					job.LastTransferCount++
+					if len(job.LastTransfers) < maxStoredTransfers {
+						job.LastTransfers = append(job.LastTransfers, entry)
+					}
+				}
+				m.mu.Unlock()
+			}
 		}
 	}
 
@@ -1176,6 +1217,65 @@ func stripRcloneNoticePrefix(line string) string {
 	return s
 }
 
+func parseRcloneTransferLine(line string) (TransferEntry, bool) {
+	s := strings.TrimSpace(line)
+	if s == "" {
+		return TransferEntry{}, false
+	}
+
+	var timeStr string
+	// Standard rclone log format: "2026/12/07 09:24:23 INFO  : path/to/file: Copied (new)"
+	if idx := strings.Index(s, "INFO"); idx != -1 {
+		after := strings.TrimSpace(s[idx+len("INFO"):])
+		if strings.HasPrefix(after, ":") {
+			prefix := strings.TrimSpace(s[:idx])
+			if fields := strings.Fields(prefix); len(fields) >= 2 {
+				timeStr = fields[len(fields)-1]
+			}
+			s = strings.TrimSpace(strings.TrimPrefix(after, ":"))
+		}
+	} else if idx := strings.Index(s, "NOTICE:"); idx != -1 {
+		prefix := strings.TrimSpace(s[:idx])
+		if fields := strings.Fields(prefix); len(fields) >= 2 {
+			timeStr = fields[len(fields)-1]
+		}
+		s = strings.TrimSpace(s[idx+len("NOTICE:"):])
+	}
+
+	// Dry-run lines often look like "NOTICE: path/to/file: Skipped copy as --dry-run is set (size 1.2Gi)"
+	// Normal -v lines look like "path/to/file: Copied (new)" or "path/to/file: Deleted"
+	colonIdx := strings.LastIndex(s, ": ")
+	if colonIdx <= 0 {
+		return TransferEntry{}, false
+	}
+	filePath := strings.TrimSpace(s[:colonIdx])
+	action := strings.TrimSpace(s[colonIdx+2:])
+	if filePath == "" || action == "" {
+		return TransferEntry{}, false
+	}
+
+	lowAct := strings.ToLower(action)
+	isTransfer := strings.HasPrefix(lowAct, "copied (") ||
+		lowAct == "copied" ||
+		strings.HasPrefix(lowAct, "moved (") ||
+		lowAct == "moved" ||
+		lowAct == "deleted" ||
+		strings.HasPrefix(lowAct, "updated ") ||
+		strings.HasPrefix(lowAct, "skipped copy") ||
+		strings.HasPrefix(lowAct, "skipped delete") ||
+		strings.HasPrefix(lowAct, "skipped move") ||
+		strings.HasPrefix(lowAct, "skipped set")
+	if !isTransfer {
+		return TransferEntry{}, false
+	}
+
+	return TransferEntry{
+		Path:   filePath,
+		Action: action,
+		Time:   timeStr,
+	}, true
+}
+
 func (m *Manager) GetJob(jobID string) (*SyncJob, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1185,6 +1285,9 @@ func (m *Manager) GetJob(jobID string) (*SyncJob, error) {
 		return nil, fmt.Errorf("job not found")
 	}
 	cp := *j
+	if len(j.LastTransfers) > 0 {
+		cp.LastTransfers = append([]TransferEntry(nil), j.LastTransfers...)
+	}
 	return &cp, nil
 }
 
@@ -1198,6 +1301,9 @@ func (m *Manager) ListJobs() ([]*SyncJob, error) {
 			continue
 		}
 		cp := *j
+		if len(j.LastTransfers) > 0 {
+			cp.LastTransfers = append([]TransferEntry(nil), j.LastTransfers...)
+		}
 		list = append(list, &cp)
 	}
 	sort.Slice(list, func(i, j int) bool {

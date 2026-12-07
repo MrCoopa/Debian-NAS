@@ -131,8 +131,8 @@
             {{range $j := .CloudJobs}}
               <tr style="border-bottom: 1px solid #2a2a2a;">
                 <td style="padding: 0.75rem 1rem;">
-                  <strong style="color: #ffffff; font-size: 0.82rem; display: block; font-weight: 500;">{{$j.GetDescription}}</strong>
-                  <span style="font-size: 0.72rem; color: #888; font-family: monospace;">
+                  <strong @click.stop="openCloudJobDetails('{{$j.ID}}')" title="Click to inspect transferred files" style="color: #ffffff; font-size: 0.82rem; display: inline-block; font-weight: 500; cursor: pointer; text-decoration: underline; text-decoration-color: rgba(125,211,252,0.45);">{{$j.GetDescription}}</strong>
+                  <span style="display: block; font-size: 0.72rem; color: #888; font-family: monospace;">
                     {{$j.SourcePath}} {{if eq $j.Direction "PULL"}}&larr;{{else}}&rarr;{{end}} {{$j.GetDisplayTarget}}
                   </span>
                 </td>
@@ -197,8 +197,8 @@
                       {{$j.LastMessage}}
                     </div>
                   {{else if and (eq $j.Status "SUCCESS") $j.LastMessage}}
-                    <div style="font-size: 0.68rem; color: #9ca3af; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 0.25rem; font-family: monospace;" title="{{$j.LastMessage}}">
-                      {{$j.LastMessage}}
+                    <div @click.stop="openCloudJobDetails('{{$j.ID}}')" style="font-size: 0.68rem; color: #7dd3fc; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 0.25rem; font-family: monospace; cursor: pointer;" title="{{$j.LastMessage}} (Click to view uploaded files)">
+                      {{$j.LastMessage}}{{if gt $j.LastTransferCount 0}} ({{$j.LastTransferCount}} files){{end}}
                     </div>
                   {{end}}
                 </td>
@@ -208,6 +208,9 @@
                       &#8942;
                     </button>
                     <div x-show="openCloudMenuId === '{{$j.ID}}'" data-nas-row-menu="true" x-cloak style="position: absolute; right: 0; top: 100%; margin-top: 2px; background: #262626; border: 1px solid #3d3d3d; border-radius: 4px; min-width: 155px; box-shadow: 0 4px 16px rgba(0,0,0,0.6); z-index: 50; padding: 4px 0; text-align: left;">
+                      <button type="button" class="dropdown-item" @click.stop="openCloudMenuId = ''; openCloudJobDetails('{{$j.ID}}')" style="width: 100%; display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.85rem; background: none; border: none; color: #7dd3fc; font-size: 0.78rem; cursor: pointer;">
+                        <span>&#128196;</span> Transfer Log
+                      </button>
                       {{if eq $j.Status "RUNNING"}}
                         <button type="button" class="dropdown-item" hx-post="/ui/actions/cloudsync/abort?id={{urlquery $j.ID}}" hx-target="#cloudsync-container" hx-swap="outerHTML" @click="openCloudMenuId = ''" style="width: 100%; display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.85rem; background: rgba(239, 68, 68, 0.15); border: none; color: #ff8a80; font-size: 0.78rem; font-weight: 600; cursor: pointer;">
                           <span style="color: #ef4444;">&#9632;</span> Stop (Abort)

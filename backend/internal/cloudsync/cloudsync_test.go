@@ -494,6 +494,66 @@ func TestCloudSync_CryptPassword2_StaleRemoteTarget_And_RestoreDryRun(t *testing
 	}
 }
 
+func TestParseRcloneTransferLine(t *testing.T) {
+	cases := []struct {
+		line       string
+		wantOK     bool
+		wantPath   string
+		wantAction string
+		wantTime   string
+	}{
+		{
+			line:       "2026/12/07 09:24:23 INFO  : Backups/vm-101/disk0.raw: Copied (replaced existing)",
+			wantOK:     true,
+			wantPath:   "Backups/vm-101/disk0.raw",
+			wantAction: "Copied (replaced existing)",
+			wantTime:   "09:24:23",
+		},
+		{
+			line:       "2026/12/07 09:24:25 INFO  : Docs/new:file.pdf: Copied (new)",
+			wantOK:     true,
+			wantPath:   "Docs/new:file.pdf",
+			wantAction: "Copied (new)",
+			wantTime:   "09:24:25",
+		},
+		{
+			line:       "2026/12/07 09:24:26 INFO  : old/temp.bin: Deleted",
+			wantOK:     true,
+			wantPath:   "old/temp.bin",
+			wantAction: "Deleted",
+			wantTime:   "09:24:26",
+		},
+		{
+			line:       "2026/12/07 09:24:27 NOTICE: big.img: Skipped copy as --dry-run is set (size 17.2Gi)",
+			wantOK:     true,
+			wantPath:   "big.img",
+			wantAction: "Skipped copy as --dry-run is set (size 17.2Gi)",
+			wantTime:   "09:24:27",
+		},
+		{
+			line:   "2026/12/07 09:24:28 INFO  : There was nothing to transfer",
+			wantOK: false,
+		},
+		{
+			line:   "2026/12/07 09:24:28 NOTICE: Transferred:   17.234 GiB / 17.234 GiB, 100%, 219.958 KiB/s, ETA 0s",
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range cases {
+		got, ok := parseRcloneTransferLine(tc.line)
+		if ok != tc.wantOK {
+			t.Fatalf("parseRcloneTransferLine(%q) ok=%v, want %v (got=%+v)", tc.line, ok, tc.wantOK, got)
+		}
+		if ok {
+			if got.Path != tc.wantPath || got.Action != tc.wantAction || got.Time != tc.wantTime {
+				t.Fatalf("parseRcloneTransferLine(%q) = %+v, want path=%q action=%q time=%q", tc.line, got, tc.wantPath, tc.wantAction, tc.wantTime)
+			}
+		}
+	}
+}
+
+
 
 
 

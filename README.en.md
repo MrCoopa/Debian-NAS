@@ -405,8 +405,9 @@ When **🔒 Client-Side Encryption** is enabled, the daemon dynamically creates 
 
 ---
 
-### 5. Task Control, Live Monitoring & Instant Abort
+### 5. Task Control, Transfer Log, Live Monitoring & Instant Abort
 
+* **Clickable Per-Job Transfer Log:** Click any Cloud Sync / Restore job in the Notification Center bell or Cloud Sync table to inspect up to 500 recorded file operations (`Copied (new)`, `Copied (replaced existing)`, `Deleted`, `Skipped`) with live search/filtering (`GET /api/v1/cloudsync/jobs/details`).
 * **Dry-Run Mode (`DRY`):** Simulates the transfer (`--dry-run`) without writing any files to verify the exact transfer list.
 * **Instant Abort (`Abort`):** Immediately stops running uploads using OS signals (`SIGTERM` / `SIGKILL` / `pkill`) and transitions task state cleanly to `FAILED (Aborted by user)`.
 * **Error Tooltips:** Hovering over a red `Failed` badge displays a detailed tooltip with the exact Rclone exit status and log output.

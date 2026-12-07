@@ -1,0 +1,74 @@
+{{if .ErrorMessage}}
+  <div style="padding: 1rem; border-radius: 6px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 0.82rem;">
+    {{.ErrorMessage}}
+  </div>
+{{else if .CloudJobDetails}}
+  {{$j := .CloudJobDetails}}
+  <div style="padding: 0.75rem 0.9rem; border-radius: 6px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--pf-border-color); margin-bottom: 0.85rem;">
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap;">
+      <div>
+        <strong style="font-size: 0.95rem; color: #ffffff;">{{$j.GetDescription}}</strong>
+        <div class="font-mono text-dim" style="font-size: 0.74rem; margin-top: 0.2rem;">
+          {{$j.SourcePath}} {{if eq $j.Direction "PULL"}}&larr;{{else}}&rarr;{{end}} {{$j.GetDisplayTarget}}
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 0.45rem;">
+        <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.32); padding: 2px 7px; font-size: 0.7rem;">
+          {{$j.GetTransferMode}} · {{$j.Direction}}
+        </span>
+        <span class="truenas-state-pill {{$j.GetStateClass}}">{{$j.GetStateLabel}}</span>
+      </div>
+    </div>
+    {{if $j.LastMessage}}
+      <div class="font-mono" style="margin-top: 0.55rem; padding: 0.45rem 0.6rem; border-radius: 4px; background: rgba(0,0,0,0.28); color: #bae6fd; font-size: 0.74rem;">
+        {{$j.LastMessage}}
+      </div>
+    {{end}}
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.55rem; font-size: 0.73rem; color: #94a3b8;">
+      <span>Last Run: <strong style="color: #e2e8f0;">{{$j.GetLastRun}}</strong></span>
+      <span>Recorded Files: <strong style="color: #7dd3fc;">{{$j.LastTransferCount}}</strong>{{if gt $j.LastTransferCount 500}} (showing first 500){{end}}</span>
+    </div>
+  </div>
+
+  {{if gt (len $j.LastTransfers) 0}}
+    <div style="margin-bottom: 0.6rem;">
+      <input type="text" x-model="cloudDetailsFilter" placeholder="Filter uploaded / modified file paths (e.g. .pdf, .qcow2, Backup)..." style="width: 100%; font-size: 0.8rem;">
+    </div>
+    <div class="table-responsive" style="max-height: 360px; overflow-y: auto; border: 1px solid var(--pf-border-color); border-radius: 6px;">
+      <table class="pf-table" style="width: 100%; font-size: 0.76rem;">
+        <thead>
+          <tr>
+            <th style="width: 82px;">Time</th>
+            <th style="width: 175px;">Action</th>
+            <th>Relative File Path</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range $t := $j.LastTransfers}}
+            <tr x-show="!cloudDetailsFilter || $el.dataset.path.toLowerCase().includes(cloudDetailsFilter.toLowerCase()) || $el.dataset.action.toLowerCase().includes(cloudDetailsFilter.toLowerCase())"
+                data-path="{{$t.Path}}" data-action="{{$t.Action}}">
+              <td class="font-mono text-dim" style="white-space: nowrap;">{{if $t.Time}}{{$t.Time}}{{else}}-{{end}}</td>
+              <td style="white-space: nowrap;">
+                <span class="badge font-mono" style="padding: 1px 6px; border-radius: 3px; font-size: 0.69rem;
+                  {{if contains (lower $t.Action) "deleted"}}background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35);
+                  {{else if contains (lower $t.Action) "replaced"}}background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.35);
+                  {{else if contains (lower $t.Action) "skipped"}}background: rgba(167,139,250,0.18); color: #d8b4fe; border: 1px solid rgba(167,139,250,0.35);
+                  {{else}}background: rgba(16,185,129,0.18); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.35);{{end}}">
+                  {{$t.Action}}
+                </span>
+              </td>
+              <td class="font-mono" style="color: #e2e8f0; word-break: break-all;">{{$t.Path}}</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  {{else}}
+    <div style="padding: 1.25rem; border-radius: 6px; background: rgba(30, 41, 59, 0.45); border: 1px solid var(--pf-border-color); text-align: center; font-size: 0.79rem; color: #94a3b8; line-height: 1.5;">
+      No per-file transfer entries recorded for this run yet.
+      <span style="display: block; margin-top: 0.3rem; font-size: 0.73rem; color: #64748b;">
+        Note: Per-file logging starts with runs triggered after updating to this version (or when 0 files needed transfer).
+      </span>
+    </div>
+  {{end}}
+{{end}}

@@ -242,6 +242,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/cloudsync/remotes", s.handleDeleteCloudRemote)
 	mux.HandleFunc("POST /api/v1/cloudsync/remotes/test", s.handleTestCloudRemote)
 	mux.HandleFunc("GET /api/v1/cloudsync/jobs", s.handleListCloudJobs)
+	mux.HandleFunc("GET /api/v1/cloudsync/jobs/details", s.handleGetCloudJobDetails)
 	mux.HandleFunc("POST /api/v1/cloudsync/jobs", s.handleSaveCloudJob)
 	mux.HandleFunc("DELETE /api/v1/cloudsync/jobs", s.handleDeleteCloudJob)
 	mux.HandleFunc("POST /api/v1/cloudsync/trigger", s.handleTriggerCloudJob)
@@ -289,6 +290,7 @@ func (s *Server) Routes() http.Handler {
 		mux.HandleFunc("GET /ui/partials/modals/importable_pools", s.handleUIPartialModalImportablePools)
 		mux.HandleFunc("GET /ui/partials/modals/cloudsync_sources", s.handleUIPartialModalCloudSyncSources)
 		mux.HandleFunc("GET /ui/partials/modals/cloudsync_remotes", s.handleUIPartialModalCloudSyncRemotes)
+		mux.HandleFunc("GET /ui/partials/modals/cloudsync_details", s.handleUIPartialModalCloudSyncDetails)
 
 		mux.HandleFunc("POST /ui/actions/system/arc", s.handleUIActionSetArc)
 		mux.HandleFunc("POST /ui/actions/zfs/snapshot-tasks/save", s.handleUIActionSaveSnapshotTask)
@@ -2219,6 +2221,22 @@ func (s *Server) handleListCloudJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.jsonResponse(w, http.StatusOK, jobs)
+}
+
+func (s *Server) handleGetCloudJobDetails(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		s.errorResponse(w, http.StatusBadRequest, "Job ID required")
+		return
+	}
+	job, err := s.cloudsync.GetJob(id)
+	if err != nil {
+		s.errorResponse(w, http.StatusNotFound, err.Error())
+		return
+	}
+	job.EncryptionPassword = ""
+	job.EncryptionSalt = ""
+	s.jsonResponse(w, http.StatusOK, job)
 }
 
 func (s *Server) handleSaveCloudJob(w http.ResponseWriter, r *http.Request) {

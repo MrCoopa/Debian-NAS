@@ -427,6 +427,23 @@
           }
         },
         openCloudSyncModal: false,
+        openCloudDetailsModal: false,
+        cloudDetailsJobId: '',
+        cloudDetailsFilter: '',
+        openCloudJobDetails(jobId) {
+          if (!jobId) return;
+          this.cloudDetailsJobId = jobId;
+          this.cloudDetailsFilter = '';
+          this.openCloudDetailsModal = true;
+          this.$nextTick(() => {
+            if (window.htmx) {
+              window.htmx.ajax('GET', '/ui/partials/modals/cloudsync_details?id=' + encodeURIComponent(jobId), {
+                target: '#cloudsync-details-body',
+                swap: 'innerHTML'
+              });
+            }
+          });
+        },
         isEditingCloudSync: false,
         openCloudRemoteModal: false,
         cloudRemoteForm: {
@@ -1560,6 +1577,7 @@
   {{template "modals/import_pool.html" .}}
   {{template "modals/create_cloudremote.html" .}}
   {{template "modals/create_cloudsync.html" .}}
+  {{template "modals/cloudsync_details.html" .}}
   {{template "modals/create_snapshot_task.html" .}}
 
   <!-- Alpine Toast Notification Container -->

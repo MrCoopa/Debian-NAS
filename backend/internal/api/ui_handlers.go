@@ -54,6 +54,7 @@ func (n NotificationItem) Detail() string { return n.Message }
 // JobItem represents a running or completed background job (ZFS Scrub, Cloud Sync, Periodic Snapshot, SMART Self-Test).
 type JobItem struct {
 	ID         string  `json:"id"`
+	JobID      string  `json:"job_id,omitempty"`
 	Type       string  `json:"type"`       // "ZFS Scrub", "Cloud Sync", "Snapshot Task", "S.M.A.R.T."
 	Name       string  `json:"name"`
 	Target     string  `json:"target"`
@@ -84,6 +85,7 @@ type ViewData struct {
 	SnapshotsByPool  []PoolSnapshotsGroup
 	SnapshotTasks    []*zfs.SnapshotTask
 	CloudJobs        []*cloudsync.SyncJob
+	CloudJobDetails  *cloudsync.SyncJob
 	CloudRemotes     []cloudsync.Remote
 	ZfsVersion       string
 	TotalDisks       int
@@ -631,6 +633,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 			}
 			running = append(running, JobItem{
 				ID:        "cloud-" + cj.ID,
+				JobID:     cj.ID,
 				Type:      jobType,
 				Name:      cj.Name,
 				Target:    cj.RemoteTarget,
@@ -644,6 +647,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 			ts := cj.GetLastRun()
 			completed = append(completed, JobItem{
 				ID:        "cloud-" + cj.ID,
+				JobID:     cj.ID,
 				Type:      jobType,
 				Name:      cj.Name,
 				Target:    cj.RemoteTarget,
@@ -669,6 +673,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 				}
 				completed = append(completed, JobItem{
 					ID:        "cloud-" + cj.ID,
+					JobID:     cj.ID,
 					Type:      jobType,
 					Name:      cj.Name,
 					Target:    cj.RemoteTarget,
@@ -2662,6 +2667,30 @@ func (s *Server) handleUIActionWipeDisk(w http.ResponseWriter, r *http.Request) 
 }
 
 // ---------------- Cloud Sync UI Actions ----------------
+
+func (s *Server) handleUIPartialModalCloudSyncDetails(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	var job *cloudsync.SyncJob
+	var errMsg string
+	if id == "" {
+		errMsg = "Job ID is required"
+	} else if s.cloudsync == nil {
+		errMsg = "Cloud Sync manager not initialized"
+	} else {
+		j, err := s.cloudsync.GetJob(id)
+		if err != nil {
+			errMsg = err.Error()
+		} else {
+			j.EncryptionPassword = ""
+			j.EncryptionSalt = ""
+			job = j
+		}
+	}
+	s.renderUIPartial(w, "partials/cloudsync_details.html", &ViewData{
+		CloudJobDetails: job,
+		ErrorMessage:    errMsg,
+	})
+}
 
 func (s *Server) handleUIActionToggleCloudSync(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
