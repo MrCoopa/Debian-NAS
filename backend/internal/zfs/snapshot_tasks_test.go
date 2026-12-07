@@ -405,6 +405,44 @@ func TestZfsReplicationLifecycle(t *testing.T) {
 		t.Fatal("expected error for identical local source & target dataset")
 	}
 
+	// Reject bare pool root for local replication
+	if _, err := m.SaveReplicationTask(&ReplicationTask{
+		SourceDataset: "SSD-MIRROR",
+		TargetDataset: "MEDIA-12TB",
+		Transport:     "LOCAL",
+	}); err == nil {
+		t.Fatal("expected error for bare pool root target in local replication")
+	}
+
+	// Verify zfs receive args for LOCAL (mounted + -x mountpoint when recursive) vs SSH (-Fu)
+	localRecArgs := strings.Join(buildZfsReceiveArgs(ReplicationTask{
+		Transport:     "LOCAL",
+		TargetDataset: "MEDIA-12TB/replica/SSD-MIRROR",
+		Recursive:     true,
+	}), " ")
+	if strings.Contains(localRecArgs, "-Fu") || strings.Contains(localRecArgs, " -u") {
+		t.Errorf("LOCAL receive args must not include -u (keeps target mounted), got %q", localRecArgs)
+	}
+	if !strings.Contains(localRecArgs, "-x mountpoint") {
+		t.Errorf("LOCAL recursive receive args should include '-x mountpoint', got %q", localRecArgs)
+	}
+	localSingleArgs := strings.Join(buildZfsReceiveArgs(ReplicationTask{
+		Transport:     "LOCAL",
+		TargetDataset: "MEDIA-12TB/replica/SSD-MIRROR",
+		Recursive:     false,
+	}), " ")
+	if strings.Contains(localSingleArgs, "-u") || strings.Contains(localSingleArgs, "-x") {
+		t.Errorf("LOCAL non-recursive receive args should just be 'receive -F <target>', got %q", localSingleArgs)
+	}
+	sshRecvArgs := strings.Join(buildZfsReceiveArgs(ReplicationTask{
+		Transport:     "SSH",
+		TargetDataset: "BACKUP/Fileshare",
+		Recursive:     true,
+	}), " ")
+	if !strings.Contains(sshRecvArgs, "-F -u BACKUP/Fileshare") {
+		t.Errorf("SSH receive args should include '-F -u', got %q", sshRecvArgs)
+	}
+
 	// Verify SSH validation + zfs send arg construction
 	sshTask, err := m.SaveReplicationTask(&ReplicationTask{
 		Name:          "Remote Offsite Replica",

@@ -156,6 +156,11 @@ func normalizeReplicationTask(in ReplicationTask) (ReplicationTask, error) {
 	if out.Transport == "LOCAL" && out.SourceDataset == out.TargetDataset {
 		return out, fmt.Errorf("source and target dataset cannot be identical for local replication")
 	}
+	if out.Transport == "LOCAL" && !strings.Contains(out.TargetDataset, "/") {
+		srcParts := strings.Split(out.SourceDataset, "/")
+		leaf := srcParts[len(srcParts)-1]
+		return out, fmt.Errorf("target dataset '%s' is a ZFS pool root; specify a child dataset such as '%s/replica/%s'", out.TargetDataset, out.TargetDataset, leaf)
+	}
 	if out.Transport != "LOCAL" && out.Transport != "SSH" {
 		return out, fmt.Errorf("invalid replication transport '%s' (allowed: LOCAL, SSH)", in.Transport)
 	}
@@ -405,6 +410,82 @@ func buildZfsSendArgs(task ReplicationTask, baseSnap, newSnap string) []string {
 	return args
 }
 
+func buildZfsReceiveArgs(task ReplicationTask) []string {
+	args := []string{"receive", "-F"}
+	if task.Transport == "SSH" {
+		args = append(args, "-u")
+		return append(args, task.TargetDataset)
+	}
+	// For LOCAL replication, keep the replicated dataset mounted (omit -u) and exclude source mountpoint when sending -R
+	// so the target inherits the destination pool's mount path instead of colliding with the live source dataset.
+	if task.Recursive {
+		args = append(args, "-x", "mountpoint")
+	}
+	return append(args, task.TargetDataset)
+}
+
+func ensureLocalTargetParent(targetDataset string) error {
+	if !strings.Contains(targetDataset, "/") {
+		return fmt.Errorf("target dataset '%s' is a ZFS pool root; edit the task and use a child dataset such as '%s/replica'", targetDataset, targetDataset)
+	}
+	pool := strings.SplitN(targetDataset, "/", 2)[0]
+	if _, err := runCommandOutput(fastZfsTimeout, "zfs", "list", "-H", "-o", "name", pool); err != nil {
+		return fmt.Errorf("target ZFS pool '%s' not found (is the pool imported?)", pool)
+	}
+	idx := strings.LastIndex(targetDataset, "/")
+	if idx <= 0 {
+		return nil
+	}
+	parent := targetDataset[:idx]
+	if parent == pool {
+		return nil
+	}
+	if _, err := runCommandOutput(fastZfsTimeout, "zfs", "list", "-H", "-o", "name", parent); err != nil {
+		if out, cErr := runCommand(defaultZfsTimeout, "zfs", "create", "-p", parent); cErr != nil {
+			return fmt.Errorf("failed creating target parent dataset '%s': %v (%s)", parent, cErr, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+func ensureLocalTargetMounted(sourceDataset, targetDataset string, recursive bool) {
+	srcMP := ""
+	if out, err := runCommandOutput(fastZfsTimeout, "zfs", "get", "-H", "-o", "value", "mountpoint", sourceDataset); err == nil {
+		srcMP = strings.TrimSpace(string(out))
+	}
+	if out, err := runCommandOutput(fastZfsTimeout, "zfs", "get", "-H", "-o", "value", "mountpoint", targetDataset); err == nil {
+		tgtMP := strings.TrimSpace(string(out))
+		if srcMP != "" && srcMP != "none" && srcMP != "legacy" && tgtMP == srcMP {
+			if recursive {
+				_, _ = runCommand(defaultZfsTimeout, "zfs", "inherit", "-r", "mountpoint", targetDataset)
+			} else {
+				_, _ = runCommand(defaultZfsTimeout, "zfs", "inherit", "mountpoint", targetDataset)
+			}
+		}
+	}
+
+	listArgs := []string{"list", "-H"}
+	if recursive {
+		listArgs = append(listArgs, "-r")
+	}
+	listArgs = append(listArgs, "-t", "filesystem", "-o", "name,mounted,canmount,mountpoint", targetDataset)
+	out, err := runCommandOutput(fastZfsTimeout, "zfs", listArgs...)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "\t")
+		if len(fields) < 4 {
+			continue
+		}
+		dsName, mounted, canmount, mp := strings.TrimSpace(fields[0]), strings.TrimSpace(fields[1]), strings.TrimSpace(fields[2]), strings.TrimSpace(fields[3])
+		if dsName == "" || mounted == "yes" || canmount == "off" || mp == "none" || mp == "legacy" || (srcMP != "" && mp == srcMP) {
+			continue
+		}
+		_, _ = runCommand(defaultZfsTimeout, "zfs", "mount", dsName)
+	}
+}
+
 func (m *Manager) RunReplicationTask(id string) error {
 	m.replMu.Lock()
 	t, ok := m.replTasks[strings.TrimSpace(id)]
@@ -462,6 +543,13 @@ func (m *Manager) RunReplicationTask(id string) error {
 			m.replMu.Unlock()
 		}
 
+		if taskSnap.Transport == "LOCAL" {
+			if err := ensureLocalTargetParent(taskSnap.TargetDataset); err != nil {
+				finishErr(err.Error())
+				return
+			}
+		}
+
 		snapTag := fmt.Sprintf("repl-%d", time.Now().Unix())
 		newSnap := taskSnap.SourceDataset + "@" + snapTag
 		snapArgs := []string{"snapshot"}
@@ -508,9 +596,10 @@ func (m *Manager) RunReplicationTask(id string) error {
 		sendArgs := buildZfsSendArgs(taskSnap, baseSnap, newSnap)
 		sendCmd := exec.Command("zfs", sendArgs...)
 
+		recvArgs := buildZfsReceiveArgs(taskSnap)
 		var recvCmd *exec.Cmd
 		if taskSnap.Transport == "LOCAL" {
-			recvCmd = exec.Command("zfs", "receive", "-Fu", taskSnap.TargetDataset)
+			recvCmd = exec.Command("zfs", recvArgs...)
 		} else {
 			keyPath := taskSnap.SSHKeyPath
 			if keyPath == "" {
@@ -520,7 +609,8 @@ func (m *Manager) RunReplicationTask(id string) error {
 			if _, stErr := os.Stat(keyPath); stErr == nil {
 				sshArgs = append(sshArgs, "-i", keyPath)
 			}
-			sshArgs = append(sshArgs, fmt.Sprintf("%s@%s", taskSnap.SSHUser, taskSnap.SSHHost), "zfs", "receive", "-Fu", taskSnap.TargetDataset)
+			sshArgs = append(sshArgs, fmt.Sprintf("%s@%s", taskSnap.SSHUser, taskSnap.SSHHost), "zfs")
+			sshArgs = append(sshArgs, recvArgs...)
 			recvCmd = exec.Command("ssh", sshArgs...)
 		}
 
@@ -584,8 +674,16 @@ func (m *Manager) RunReplicationTask(id string) error {
 			}
 			destArgs = append(destArgs, newSnap)
 			_, _ = runCommand(defaultZfsTimeout, "zfs", destArgs...)
-			finishErr("Replication failed: " + strings.Join(errParts, " | "))
+			errJoined := strings.Join(errParts, " | ")
+			if strings.Contains(errJoined, "target is busy") || strings.Contains(errJoined, "dataset is busy") || strings.Contains(errJoined, "cannot unmount") {
+				errJoined += " — Target dataset is in use/mounted; close open shares/shells or replicate to a new child dataset (e.g. pool/replica/name)"
+			}
+			finishErr("Replication failed: " + errJoined)
 			return
+		}
+
+		if taskSnap.Transport == "LOCAL" {
+			ensureLocalTargetMounted(taskSnap.SourceDataset, taskSnap.TargetDataset, taskSnap.Recursive)
 		}
 
 		// Clean up the previous base snapshot locally if this was incremental (avoid unbounded accumulation while keeping latest anchor)

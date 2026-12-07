@@ -497,6 +497,28 @@
         isEditingReplTask: false,
         replCustomTarget: false,
         replForm: { id: '', name: '', source_dataset: '', target_dataset: '', transport: 'LOCAL', ssh_host: '', ssh_port: 22, ssh_user: 'root', recursive: true, compressed: true, raw_send: false, schedule: '0 3 * * *', enabled: true },
+        replPoolReplicaTarget(poolName) {
+          const src = (this.replForm && this.replForm.source_dataset) ? this.replForm.source_dataset.trim() : '';
+          const leaf = src ? src.split('/').pop() : 'dataset';
+          return poolName + '/replica/' + leaf;
+        },
+        replIsSamePool(poolName) {
+          const src = (this.replForm && this.replForm.source_dataset) ? this.replForm.source_dataset.trim() : '';
+          return Boolean(src && src.split('/')[0] === poolName);
+        },
+        onReplSourceChanged() {
+          if (this.replForm.transport !== 'LOCAL' || this.replCustomTarget) return;
+          const t = (this.replForm.target_dataset || '').trim();
+          if (!t) return;
+          if (t === this.replForm.source_dataset) {
+            this.replForm.target_dataset = '';
+            return;
+          }
+          if (t.endsWith('/replica/dataset')) {
+            const pool = t.split('/')[0];
+            this.replForm.target_dataset = this.replIsSamePool(pool) ? '' : this.replPoolReplicaTarget(pool);
+          }
+        },
         openCreateReplTask() {
           this.isEditingReplTask = false;
           this.replCustomTarget = false;

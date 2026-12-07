@@ -132,10 +132,21 @@ func NewServer(
 
 	if zm != nil {
 		zm.SetOnTaskEvent(func(taskID, dataset, status, message string) {
+			isRepl := strings.HasPrefix(taskID, "repl_")
 			if status == "FAILED" {
-				srv.notify.Notify(notify.EventSnapshotFailed, "", "Snapshot Task Failed: "+dataset, message, "error")
+				title := "Snapshot Task Failed: " + dataset
+				if isRepl {
+					title = "ZFS Replication Failed: " + dataset
+					srv.recordEvent(fmt.Sprintf("%s: %s", title, message), "error", "replicationUpdate", "refreshNotifications")
+				}
+				srv.notify.Notify(notify.EventSnapshotFailed, "", title, message, "error")
 			} else if status == "COMPLETED" {
-				srv.notify.Notify(notify.EventSnapshotCompleted, "", "Snapshot Task Completed: "+dataset, message, "success")
+				title := "Snapshot Task Completed: " + dataset
+				if isRepl {
+					title = "ZFS Replication Completed: " + dataset
+					srv.recordEvent(fmt.Sprintf("%s: %s", title, message), "success", "replicationUpdate", "datasetUpdate", "refreshNotifications")
+				}
+				srv.notify.Notify(notify.EventSnapshotCompleted, "", title, message, "success")
 			}
 		})
 	}

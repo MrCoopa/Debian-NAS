@@ -26,7 +26,7 @@
         <div class="form-group">
           <label>Source ZFS Dataset</label>
           <select name="source_dataset" x-model="replForm.source_dataset" required
-                  @change="if (replForm.transport === 'LOCAL' && !replCustomTarget && replForm.target_dataset === replForm.source_dataset) replForm.target_dataset = ''">
+                  @change="onReplSourceChanged()">
             <option value="">Select Source Dataset...</option>
             {{range $ds := .Datasets}}
               {{if eq $ds.Type "filesystem"}}
@@ -45,23 +45,35 @@
                   style="background: none; border: none; color: #38bdf8; cursor: pointer; font-size: 0.75rem; padding: 0; text-decoration: underline;"
                   x-text="replCustomTarget ? 'Pick from Local Datasets' : 'Enter Custom / New Dataset'"></button>
         </div>
-        <input type="hidden" name="target_dataset" :value="replForm.target_dataset">
-        <select id="repl-target-select"
+        <select id="repl-target-select" name="target_dataset"
                 x-show="replForm.transport === 'LOCAL' && !replCustomTarget"
                 x-model="replForm.target_dataset"
+                :disabled="!(replForm.transport === 'LOCAL' && !replCustomTarget)"
                 :required="replForm.transport === 'LOCAL' && !replCustomTarget">
           <option value="">Select Target Dataset...</option>
-          {{range $ds := .Datasets}}
-            {{if eq $ds.Type "filesystem"}}
-              <option value="{{$ds.Name}}" :disabled="replForm.source_dataset === '{{$ds.Name}}'">{{$ds.Name}}</option>
+          <optgroup label="Recommended New Target (Auto-Created on Pool)">
+            {{range $ds := .Datasets}}
+              {{if and (eq $ds.Type "filesystem") (eq (datasetDepth $ds.Name) 0)}}
+                <option :value="replPoolReplicaTarget('{{$ds.Name}}')"
+                        :disabled="replIsSamePool('{{$ds.Name}}')"
+                        x-text="replPoolReplicaTarget('{{$ds.Name}}') + ' (New under {{$ds.Name}})'"></option>
+              {{end}}
             {{end}}
-          {{end}}
+          </optgroup>
+          <optgroup label="Existing Sub-Datasets (Overwrites on Initial Sync)">
+            {{range $ds := .Datasets}}
+              {{if and (eq $ds.Type "filesystem") (gt (datasetDepth $ds.Name) 0)}}
+                <option value="{{$ds.Name}}" :disabled="replForm.source_dataset === '{{$ds.Name}}'">{{$ds.Name}}</option>
+              {{end}}
+            {{end}}
+          </optgroup>
         </select>
-        <input type="text" x-show="replForm.transport === 'SSH' || replCustomTarget" x-cloak
+        <input type="text" name="target_dataset" x-show="replForm.transport === 'SSH' || replCustomTarget" x-cloak
                x-model="replForm.target_dataset"
+               :disabled="!(replForm.transport === 'SSH' || replCustomTarget)"
                :required="replForm.transport === 'SSH' || replCustomTarget"
                placeholder="e.g. BACKUP-POOL/replica/Fileshare">
-        <span class="text-dim" style="font-size: 0.71rem;">Target parent pool/dataset must already exist on the destination.</span>
+        <span class="text-dim" style="font-size: 0.71rem;">In LOCAL mode, missing parent datasets (e.g. <code>POOL/replica</code>) are created automatically and replicated data is mounted at the target path.</span>
       </div>
 
       <!-- SSH Options -->

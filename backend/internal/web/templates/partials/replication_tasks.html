@@ -1,4 +1,4 @@
-<div id="replication-tasks-container" hx-get="/ui/partials/replication-tasks" hx-trigger="every 10s [currentTab === 'protection' && !document.hidden], nasRefresh, replicationUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
+<div id="replication-tasks-container" hx-get="/ui/partials/replication-tasks" hx-trigger="every 4s [currentTab === 'protection' && !document.hidden], nasRefresh, replicationUpdate from:body, datasetUpdate from:body, poolUpdate from:body" hx-swap="outerHTML">
   <div class="table-card" style="margin-top: 1.5rem;">
     <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 1rem;">
       <div style="display: flex; align-items: center; gap: 0.5rem;">
@@ -72,7 +72,9 @@
                 <td style="padding: 0.75rem 1rem;">
                   <span class="truenas-state-pill {{$rt.GetStateClass}}" {{if $rt.LastMessage}}title="{{$rt.LastMessage}}"{{end}}>{{$rt.GetStateLabel}}</span>
                   {{if $rt.LastMessage}}
-                    <div class="font-mono text-dim" style="font-size: 0.68rem; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 0.25rem;" title="{{$rt.LastMessage}}">
+                    <div class="font-mono {{if eq $rt.GetStateClass "failed"}}{{else}}text-dim{{end}}"
+                         style="font-size: 0.68rem; margin-top: 0.25rem; {{if eq $rt.GetStateClass "failed"}}color: #fca5a5; max-width: 340px; white-space: normal; word-break: break-word; line-height: 1.35;{{else}}max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;{{end}}"
+                         title="{{$rt.LastMessage}}">
                       {{$rt.LastMessage}}
                     </div>
                   {{end}}
