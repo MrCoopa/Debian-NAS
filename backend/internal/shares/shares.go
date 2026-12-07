@@ -1528,7 +1528,7 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	}
 	if s.AuditLog {
 		sb.WriteString("   full_audit:prefix = %u|%I|%S\n")
-		sb.WriteString("   full_audit:success = connect openat pwrite renameat unlinkat mkdirat rmdir\n")
+		sb.WriteString("   full_audit:success = connect openat pwrite renameat unlinkat mkdirat\n")
 		sb.WriteString("   full_audit:failure = connect\n")
 		sb.WriteString("   full_audit:facility = LOCAL7\n")
 		sb.WriteString("   full_audit:priority = NOTICE\n")

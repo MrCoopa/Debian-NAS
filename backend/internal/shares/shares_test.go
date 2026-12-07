@@ -665,7 +665,7 @@ func TestTrueNASShareFeatures_ShadowCopyAuditRecyclePruneHomesAuxParams(t *testi
 		"shadow:snapdirseverywhere = yes",
 		"shadow:format = auto-%Y-%m-%d_%H-%M",
 		"full_audit:prefix = %u|%I|%S",
-		"full_audit:success = connect openat pwrite renameat unlinkat mkdirat rmdir",
+		"full_audit:success = connect openat pwrite renameat unlinkat mkdirat",
 		"# nas_aux_begin",
 		"smb2 leases = no",
 		"# nas_aux_end",
