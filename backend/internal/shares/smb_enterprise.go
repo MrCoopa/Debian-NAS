@@ -31,6 +31,67 @@ type SmbGlobalConfig struct {
 	LocalMaster     bool   `json:"local_master"`     // NetBIOS Local Master Browser (nmbd)
 	EnableWsdd      bool   `json:"enable_wsdd"`      // Windows 10/11 Explorer Network Discovery (wsdd2 / wsdd)
 	AppleExtensions bool   `json:"apple_extensions"` // fruit:aapl = yes in [global]
+	Multichannel    bool   `json:"multichannel"`     // SMB3 Multichannel (server multi channel support = yes)
+	EnableHomes     bool   `json:"enable_homes"`     // Per-user [homes] SMB share
+	HomesPath       string `json:"homes_path,omitempty"`
+	AuxParams       string `json:"aux_params,omitempty"`
+}
+
+var dangerousSmbAuxKeys = map[string]bool{
+	"include":               true,
+	"config file":           true,
+	"preexec":               true,
+	"root preexec":          true,
+	"postexec":              true,
+	"root postexec":         true,
+	"magic script":          true,
+	"dfree command":         true,
+	"passwd program":        true,
+	"add user script":       true,
+	"delete user script":    true,
+	"add group script":      true,
+	"delete group script":   true,
+	"add machine script":    true,
+	"add share command":     true,
+	"change share command":  true,
+	"delete share command":  true,
+	"wins hook":             true,
+	"panic action":          true,
+	"passdb backend":        true,
+}
+
+// SanitizeSmbAuxParams validates multi-line Samba auxiliary "key = value" directives against section/command injection.
+func SanitizeSmbAuxParams(raw string) ([]string, string, error) {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	norm = strings.ReplaceAll(norm, "\r", "\n")
+	var outLines []string
+	for idx, line := range strings.Split(norm, "\n") {
+		if strings.ContainsRune(line, '\x00') {
+			return nil, "", fmt.Errorf("auxiliary parameter line %d contains null byte", idx+1)
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") || strings.ContainsAny(trimmed, "[]") {
+			return nil, "", fmt.Errorf("auxiliary parameter line %d cannot contain section brackets ([ ])", idx+1)
+		}
+		parts := strings.SplitN(trimmed, "=", 2)
+		if len(parts) != 2 {
+			return nil, "", fmt.Errorf("auxiliary parameter line %d (%q) must be in 'key = value' format", idx+1, trimmed)
+		}
+		key := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		if key == "" || val == "" {
+			return nil, "", fmt.Errorf("auxiliary parameter line %d (%q) cannot have empty key or value", idx+1, trimmed)
+		}
+		lowerKey := strings.ToLower(strings.Join(strings.Fields(key), " "))
+		if dangerousSmbAuxKeys[lowerKey] {
+			return nil, "", fmt.Errorf("auxiliary parameter %q is restricted for security reasons", key)
+		}
+		outLines = append(outLines, fmt.Sprintf("%s = %s", key, val))
+	}
+	return outLines, strings.Join(outLines, "\n"), nil
 }
 
 func DefaultSmbGlobalConfig() SmbGlobalConfig {
@@ -135,6 +196,19 @@ func NormalizeSmbGlobalConfig(in SmbGlobalConfig) (SmbGlobalConfig, error) {
 		ntlmv1 = true
 	}
 
+	homesPath := strings.TrimSpace(in.HomesPath)
+	if homesPath != "" {
+		if err := validate.SharePath(homesPath); err != nil {
+			return def, fmt.Errorf("invalid homes path: %w", err)
+		}
+		homesPath = filepath.ToSlash(filepath.Clean(homesPath))
+	}
+
+	_, cleanAux, err := SanitizeSmbAuxParams(in.AuxParams)
+	if err != nil {
+		return def, fmt.Errorf("invalid global auxiliary parameters: %w", err)
+	}
+
 	return SmbGlobalConfig{
 		Workgroup:       wg,
 		NetbiosName:     nb,
@@ -146,6 +220,10 @@ func NormalizeSmbGlobalConfig(in SmbGlobalConfig) (SmbGlobalConfig, error) {
 		LocalMaster:     in.LocalMaster,
 		EnableWsdd:      in.EnableWsdd,
 		AppleExtensions: in.AppleExtensions,
+		Multichannel:    in.Multichannel,
+		EnableHomes:     in.EnableHomes,
+		HomesPath:       homesPath,
+		AuxParams:       cleanAux,
 	}, nil
 }
 
@@ -218,6 +296,9 @@ func parseGlobalFromSmbConf(content string, base SmbGlobalConfig) SmbGlobalConfi
 		case "ntlm auth":
 			low := strings.ToLower(v)
 			out.Ntlmv1Auth = (low == "yes" || low == "true" || low == "ntlmv1-permitted")
+		case "server multi channel support":
+			low := strings.ToLower(v)
+			out.Multichannel = (low == "yes" || low == "true")
 		}
 	}
 	return out
@@ -374,6 +455,11 @@ func buildManagedGlobalOpts(cfg SmbGlobalConfig) []string {
 	} else {
 		opts = append(opts, "   fruit:aapl = no")
 	}
+	if norm.Multichannel {
+		opts = append(opts, "   server multi channel support = yes")
+	} else {
+		opts = append(opts, "   server multi channel support = no")
+	}
 
 	opts = append(opts,
 		"   socket options = TCP_NODELAY IPTOS_LOWDELAY",
@@ -392,6 +478,13 @@ func buildManagedGlobalOpts(cfg SmbGlobalConfig) []string {
 		"   disable spoolss = yes",
 		"   show add printer wizard = no",
 	)
+	if auxLines, _, err := SanitizeSmbAuxParams(norm.AuxParams); err == nil && len(auxLines) > 0 {
+		opts = append(opts, "   # nas_global_aux_begin")
+		for _, al := range auxLines {
+			opts = append(opts, "   "+al)
+		}
+		opts = append(opts, "   # nas_global_aux_end")
+	}
 	return opts
 }
 
@@ -503,6 +596,29 @@ func normalizeSmbShareOptions(s *SmbShare) error {
 		}
 	}
 	s.ForceUser = fu
+
+	if s.RecycleRetentionDays < 0 {
+		s.RecycleRetentionDays = 0
+	} else if s.RecycleRetentionDays > 3650 {
+		s.RecycleRetentionDays = 3650
+	}
+
+	sf := strings.TrimSpace(s.ShadowFormat)
+	if sf != "" {
+		if _, err := sanitizeSmbText(sf, 80); err != nil {
+			return fmt.Errorf("invalid shadow_format: %w", err)
+		}
+		if strings.ContainsAny(sf, " \t/") {
+			return fmt.Errorf("invalid shadow_format '%s': cannot contain spaces or slashes", sf)
+		}
+	}
+	s.ShadowFormat = sf
+
+	if _, cleanAux, err := SanitizeSmbAuxParams(s.AuxParams); err != nil {
+		return fmt.Errorf("invalid share auxiliary parameters: %w", err)
+	} else {
+		s.AuxParams = cleanAux
+	}
 
 	// Deduplicate ValidUsers & ReadOnlyUsers; if a user is in both, Read/Write (ValidUsers) wins
 	rwSet := make(map[string]bool)

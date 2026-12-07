@@ -1580,8 +1580,13 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		defBrowse := true
 		defABE := false
 		defRecycle := false
+		defRecycleDays := 0
+		defShadowCopies := false
+		defShadowFormat := "auto-%Y-%m-%d_%H-%M"
+		defAuditLog := false
 		defVeto := false
 		defImmediateSync := false
+		defAuxParams := ""
 		defDisabled := false
 		defPreset := "default"
 		defEncrypt := "default"
@@ -1595,8 +1600,15 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 			defBrowse = existingShare.IsBrowseable()
 			defABE = existingShare.AccessBasedEnum
 			defRecycle = existingShare.RecycleBin
+			defRecycleDays = existingShare.RecycleRetentionDays
+			defShadowCopies = existingShare.ShadowCopies
+			if existingShare.ShadowFormat != "" {
+				defShadowFormat = existingShare.ShadowFormat
+			}
+			defAuditLog = existingShare.AuditLog
 			defVeto = existingShare.VetoFiles
 			defImmediateSync = existingShare.ImmediateSync
+			defAuxParams = existingShare.AuxParams
 			defDisabled = existingShare.Disabled
 			if existingShare.Preset != "" {
 				defPreset = existingShare.Preset
@@ -1615,8 +1627,26 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 		browseableVal := parseFormBool("browseable", defBrowse)
 		accessBasedEnum := parseFormBool("access_based_enum", defABE)
 		recycleBin := parseFormBool("recycle_bin", defRecycle)
+		recycleDays := defRecycleDays
+		if _, hasRD := r.Form["recycle_retention_days"]; hasRD {
+			if n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("recycle_retention_days"))); err == nil && n >= 0 {
+				recycleDays = n
+			} else {
+				recycleDays = 0
+			}
+		}
+		shadowCopies := parseFormBool("shadow_copies", defShadowCopies)
+		shadowFormat := strings.TrimSpace(r.FormValue("shadow_format"))
+		if _, hasSF := r.Form["shadow_format"]; !hasSF {
+			shadowFormat = defShadowFormat
+		}
+		auditLog := parseFormBool("audit_log", defAuditLog)
 		vetoFiles := parseFormBool("veto_files", defVeto)
 		immediateSync := parseFormBool("immediate_sync", defImmediateSync)
+		auxParams := r.FormValue("aux_params")
+		if _, hasAux := r.Form["aux_params"]; !hasAux {
+			auxParams = defAuxParams
+		}
 
 		disabled := defDisabled
 		if _, hasEnabled := r.Form["enabled"]; hasEnabled {
@@ -1680,11 +1710,16 @@ func (s *Server) handleUIActionSaveSmb(w http.ResponseWriter, r *http.Request) {
 			Comment:         comment,
 			Preset:          preset,
 			Browseable:      &browseableVal,
-			AccessBasedEnum: accessBasedEnum,
-			RecycleBin:      recycleBin,
-			VetoFiles:       vetoFiles,
-			ImmediateSync:   immediateSync,
-			SmbEncrypt:      smbEncrypt,
+			AccessBasedEnum:      accessBasedEnum,
+			RecycleBin:           recycleBin,
+			RecycleRetentionDays: recycleDays,
+			ShadowCopies:         shadowCopies,
+			ShadowFormat:         shadowFormat,
+			AuditLog:             auditLog,
+			VetoFiles:            vetoFiles,
+			ImmediateSync:        immediateSync,
+			AuxParams:            auxParams,
+			SmbEncrypt:           smbEncrypt,
 			HostsAllow:      hostsAllow,
 			HostsDeny:       hostsDeny,
 			ForceUser:       forceUser,
@@ -1729,6 +1764,14 @@ func (s *Server) handleUIActionSaveSmbGlobalConfig(w http.ResponseWriter, r *htt
 	}
 
 	cur := s.shares.GetSmbGlobalConfig()
+	homesPath := strings.TrimSpace(r.FormValue("homes_path"))
+	if _, hasHP := r.Form["homes_path"]; !hasHP {
+		homesPath = cur.HomesPath
+	}
+	auxParams := r.FormValue("aux_params")
+	if _, hasAux := r.Form["aux_params"]; !hasAux {
+		auxParams = cur.AuxParams
+	}
 	cfg := shares.SmbGlobalConfig{
 		Workgroup:       r.FormValue("workgroup"),
 		NetbiosName:     r.FormValue("netbios_name"),
@@ -1740,6 +1783,10 @@ func (s *Server) handleUIActionSaveSmbGlobalConfig(w http.ResponseWriter, r *htt
 		LocalMaster:     parseFormBool("local_master", cur.LocalMaster),
 		EnableWsdd:      parseFormBool("enable_wsdd", cur.EnableWsdd),
 		AppleExtensions: parseFormBool("apple_extensions", cur.AppleExtensions),
+		Multichannel:    parseFormBool("multichannel", cur.Multichannel),
+		EnableHomes:     parseFormBool("enable_homes", cur.EnableHomes),
+		HomesPath:       homesPath,
+		AuxParams:       auxParams,
 	}
 
 	saved, err := s.shares.SaveSmbGlobalConfig(cfg)

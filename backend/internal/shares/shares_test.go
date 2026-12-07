@@ -597,6 +597,132 @@ func TestParseSmbstatusJSONAndText(t *testing.T) {
 	}
 }
 
+func TestTrueNASShareFeatures_ShadowCopyAuditRecyclePruneHomesAuxParams(t *testing.T) {
+	m := NewManager(true, "", "")
+
+	// 1. Auxiliary parameters security checks
+	for _, bad := range []string{
+		"[evilshare]\npath = /etc",
+		"root preexec = /bin/sh -c id",
+		"include = /tmp/evil.conf",
+		"missing_equals_sign",
+	} {
+		if _, _, err := SanitizeSmbAuxParams(bad); err == nil {
+			t.Errorf("expected SanitizeSmbAuxParams to reject %q", bad)
+		}
+	}
+	auxLines, cleanAux, err := SanitizeSmbAuxParams("wide links = no\n# comment line\ndeadtime = 5\n")
+	if err != nil || len(auxLines) != 2 || cleanAux != "wide links = no\ndeadtime = 5" {
+		t.Fatalf("unexpected valid SanitizeSmbAuxParams result: lines=%v clean=%q err=%v", auxLines, cleanAux, err)
+	}
+
+	// 2. Global Multichannel, Homes, AuxParams + idempotency
+	gCfg, err := NormalizeSmbGlobalConfig(SmbGlobalConfig{
+		Workgroup:    "WORKGROUP",
+		Multichannel: true,
+		EnableHomes:  true,
+		HomesPath:    "/mnt/DATA/homes",
+		AuxParams:    "min receivefile size = 16384",
+	})
+	if err != nil {
+		t.Fatalf("NormalizeSmbGlobalConfig failed: %v", err)
+	}
+	baseConf := "[global]\n   workgroup = WORKGROUP\n"
+	once := normalizeMainSmbConfWithConfig(baseConf, gCfg)
+	twice := normalizeMainSmbConfWithConfig(once, gCfg)
+	if once != twice {
+		t.Fatalf("normalizeMainSmbConfWithConfig with AuxParams/Multichannel not idempotent:\n1:\n%s\n2:\n%s", once, twice)
+	}
+	if !strings.Contains(once, "server multi channel support = yes") || !strings.Contains(once, "min receivefile size = 16384") {
+		t.Fatalf("expected multichannel & global aux param in smb.conf, got:\n%s", once)
+	}
+
+	m.smbGlobal = gCfg
+	homesConf := m.generateSmbHomesConfig()
+	if !strings.Contains(homesConf, "[homes]") || !strings.Contains(homesConf, "path = /mnt/DATA/homes/%S") || !strings.Contains(homesConf, "valid users = %S") {
+		t.Fatalf("unexpected [homes] block:\n%s", homesConf)
+	}
+
+	// 3. Per-share ShadowCopies, AuditLog, RecycleRetentionDays, AuxParams + round-trip
+	sh := &SmbShare{
+		Name:                 "TeamDocs",
+		Path:                 "/mnt/DATA/Fileshare",
+		ShadowCopies:         true,
+		ShadowFormat:         "auto-%Y-%m-%d_%H-%M",
+		RecycleBin:           true,
+		RecycleRetentionDays: 30,
+		AuditLog:             true,
+		AuxParams:            "smb2 leases = no\nread raw = yes",
+	}
+	if err := m.SaveSmb(sh); err != nil {
+		t.Fatalf("SaveSmb failed: %v", err)
+	}
+	conf := m.generateSmbConfig(sh)
+	for _, want := range []string{
+		"# nas_recycle_days = 30",
+		"vfs objects = shadow_copy2 recycle full_audit",
+		"shadow:snapdir = .zfs/snapshot",
+		"shadow:snapdirseverywhere = yes",
+		"shadow:format = auto-%Y-%m-%d_%H-%M",
+		"full_audit:prefix = %u|%I|%S",
+		"full_audit:success = connect openat pwrite renameat unlinkat mkdirat rmdir",
+		"# nas_aux_begin",
+		"smb2 leases = no",
+		"# nas_aux_end",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("expected %q in TeamDocs conf, got:\n%s", want, conf)
+		}
+	}
+
+	tmpConf := filepath.Join(t.TempDir(), "TeamDocs.conf")
+	if err := os.WriteFile(tmpConf, []byte(conf), 0644); err != nil {
+		t.Fatal(err)
+	}
+	parsed := m.parseSmbConfigFile(tmpConf, "TeamDocs")
+	if parsed == nil || !parsed.ShadowCopies || parsed.ShadowFormat != "auto-%Y-%m-%d_%H-%M" || !parsed.AuditLog || parsed.RecycleRetentionDays != 30 {
+		t.Fatalf("unexpected ShadowCopies/Audit/RecycleDays round-trip: %+v", parsed)
+	}
+	if parsed.AuxParams != "smb2 leases = no\nread raw = yes" {
+		t.Fatalf("unexpected AuxParams round-trip: %q", parsed.AuxParams)
+	}
+
+	// 4. Recycle Bin Auto-Purge
+	shareDir := t.TempDir()
+	recUserDir := filepath.Join(shareDir, ".recycle", "niklas")
+	if err := os.MkdirAll(recUserDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := filepath.Join(recUserDir, "old.pdf")
+	newFile := filepath.Join(recUserDir, "recent.pdf")
+	_ = os.WriteFile(oldFile, []byte("old"), 0644)
+	_ = os.WriteFile(newFile, []byte("new"), 0644)
+	now := time.Now()
+	_ = os.Chtimes(oldFile, now.Add(-45*24*time.Hour), now.Add(-45*24*time.Hour))
+	_ = os.Chtimes(newFile, now.Add(-2*24*time.Hour), now.Add(-2*24*time.Hour))
+
+	m.mu.Lock()
+	m.smbShares["RecycleProbe"] = &SmbShare{
+		Name:                 "RecycleProbe",
+		Path:                 shareDir,
+		RecycleBin:           true,
+		RecycleRetentionDays: 30,
+		Enabled:              true,
+	}
+	m.mu.Unlock()
+
+	purged := m.PruneRecycleBins(now)
+	if purged != 1 {
+		t.Fatalf("expected 1 purged file, got %d", purged)
+	}
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Fatalf("expected expired old.pdf to be purged")
+	}
+	if _, err := os.Stat(newFile); err != nil {
+		t.Fatalf("expected recent.pdf to be kept: %v", err)
+	}
+}
+
 
 
 

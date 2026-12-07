@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,11 +48,16 @@ type SmbShare struct {
 	GuestOk         bool     `json:"guest_ok"`
 	Browseable      *bool    `json:"browseable,omitempty"`        // nil or true => browseable = yes
 	AccessBasedEnum bool     `json:"access_based_enum,omitempty"` // access based share enum = yes (ABE)
-	TimeMachine     bool     `json:"time_machine"`                // macOS Time Machine support
-	RecycleBin      bool     `json:"recycle_bin,omitempty"`       // vfs_recycle (.recycle/%U)
-	VetoFiles       bool     `json:"veto_files,omitempty"`        // hide ._*, .DS_Store, Thumbs.db
-	ImmediateSync   bool     `json:"immediate_sync,omitempty"`    // oplocks=no, strict sync=yes, aio=0 (Docker/Paperless/Scanner inotify)
-	SmbEncrypt      string   `json:"smb_encrypt,omitempty"`       // "default", "desired", "required", "off"
+	TimeMachine          bool     `json:"time_machine"`                     // macOS Time Machine support
+	RecycleBin           bool     `json:"recycle_bin,omitempty"`            // vfs_recycle (.recycle/%U)
+	RecycleRetentionDays int      `json:"recycle_retention_days,omitempty"` // auto-purge .recycle files older than N days (0 = disabled)
+	ShadowCopies         bool     `json:"shadow_copies,omitempty"`          // vfs_shadow_copy2 (Windows Previous Versions from ZFS snapshots)
+	ShadowFormat         string   `json:"shadow_format,omitempty"`          // snapshot naming format (default: auto-%Y-%m-%d_%H-%M)
+	AuditLog             bool     `json:"audit_log,omitempty"`              // vfs_full_audit logging to syslog/journal
+	VetoFiles            bool     `json:"veto_files,omitempty"`             // hide ._*, .DS_Store, Thumbs.db
+	ImmediateSync        bool     `json:"immediate_sync,omitempty"`         // oplocks=no, strict sync=yes, aio=0 (Docker/Paperless/Scanner inotify)
+	AuxParams            string   `json:"aux_params,omitempty"`             // per-share custom Samba directives (key = value)
+	SmbEncrypt           string   `json:"smb_encrypt,omitempty"`            // "default", "desired", "required", "off"
 	HostsAllow      string   `json:"hosts_allow,omitempty"`       // IP / CIDR allowlist (e.g. scanner IP)
 	HostsDeny       string   `json:"hosts_deny,omitempty"`        // IP / CIDR denylist
 	ForceUser       string   `json:"force_user,omitempty"`        // optional forced UNIX user
@@ -140,8 +146,84 @@ func NewManager(mockMode bool, sambaConfDir, nfsConfFile string) *Manager {
 		m.loadLinuxUsers()
 		m.ensureLinuxUserGroups()
 		_ = m.syncSambaMasterConfig()
+		go m.startRecycleCleanerLoop()
 	}
 	return m
+}
+
+func (m *Manager) startRecycleCleanerLoop() {
+	// Initial cleanup 2 minutes after daemon boot, then every 6 hours.
+	select {
+	case <-time.After(2 * time.Minute):
+		m.PruneRecycleBins(time.Now())
+	}
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for now := range ticker.C {
+		m.PruneRecycleBins(now)
+	}
+}
+
+// PruneRecycleBins deletes files older than RecycleRetentionDays inside <SharePath>/.recycle
+// and removes empty user subdirectories, returning the number of purged files.
+func (m *Manager) PruneRecycleBins(now time.Time) int {
+	m.mu.RLock()
+	type recycleTarget struct {
+		path string
+		days int
+	}
+	var targets []recycleTarget
+	for _, s := range m.smbShares {
+		if s == nil || s.Disabled || !s.RecycleBin || s.RecycleRetentionDays <= 0 || strings.TrimSpace(s.Path) == "" {
+			continue
+		}
+		targets = append(targets, recycleTarget{
+			path: filepath.Join(s.Path, ".recycle"),
+			days: s.RecycleRetentionDays,
+		})
+	}
+	m.mu.RUnlock()
+
+	purged := 0
+	for _, t := range targets {
+		info, err := os.Lstat(t.path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		cutoff := now.Add(-time.Duration(t.days) * 24 * time.Hour)
+		var dirs []string
+		_ = filepath.Walk(t.path, func(p string, fi os.FileInfo, walkErr error) error {
+			if walkErr != nil || fi == nil {
+				return nil
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				if fi.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if fi.IsDir() {
+				if p != t.path {
+					dirs = append(dirs, p)
+				}
+				return nil
+			}
+			if fi.ModTime().Before(cutoff) {
+				if os.Remove(p) == nil {
+					purged++
+				}
+			}
+			return nil
+		})
+		// Remove emptied subdirectories deepest-first (never removing .recycle root).
+		for i := len(dirs) - 1; i >= 0; i-- {
+			entries, rErr := os.ReadDir(dirs[i])
+			if rErr == nil && len(entries) == 0 {
+				_ = os.Remove(dirs[i])
+			}
+		}
+	}
+	return purged
 }
 
 func hashUserPassword(username, password string) string {
@@ -617,12 +699,35 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 	share := &SmbShare{Name: name, Preset: "default", Enabled: true}
 	var allValidUsers []string
 	var readListUsers []string
+	var auxLines []string
+	inAux := false
 
 	scanner := bufio.NewScanner(bytes.NewReader(b))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(strings.ToLower(line), "# nas_preset =") {
-			share.Preset = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.ToLower(line), "# nas_preset =")))
+		lowLine := strings.ToLower(line)
+		if strings.HasPrefix(lowLine, "# nas_preset =") {
+			share.Preset = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(lowLine, "# nas_preset =")))
+			continue
+		}
+		if strings.HasPrefix(lowLine, "# nas_recycle_days =") {
+			if days, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(lowLine, "# nas_recycle_days ="))); err == nil && days > 0 {
+				share.RecycleRetentionDays = days
+			}
+			continue
+		}
+		if lowLine == "# nas_aux_begin" {
+			inAux = true
+			continue
+		}
+		if lowLine == "# nas_aux_end" {
+			inAux = false
+			continue
+		}
+		if inAux {
+			if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, ";") {
+				auxLines = append(auxLines, line)
+			}
 			continue
 		}
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
@@ -671,10 +776,17 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 			}
 		case "vfs objects":
 			for _, obj := range strings.Fields(strings.ToLower(val)) {
-				if obj == "recycle" {
+				switch obj {
+				case "recycle":
 					share.RecycleBin = true
+				case "shadow_copy2":
+					share.ShadowCopies = true
+				case "full_audit":
+					share.AuditLog = true
 				}
 			}
+		case "shadow:format":
+			share.ShadowFormat = val
 		case "veto files":
 			if val != "" {
 				share.VetoFiles = true
@@ -727,6 +839,9 @@ func (m *Manager) parseSmbConfigFile(filePath, name string) *SmbShare {
 		share.ValidUsers = rwOnly
 	} else {
 		share.ValidUsers = allValidUsers
+	}
+	if len(auxLines) > 0 {
+		share.AuxParams = strings.Join(auxLines, "\n")
 	}
 	return share
 }
@@ -792,6 +907,7 @@ func isManagedSmbGlobalLine(lower string) bool {
 		"show add printer wizard",
 		"ntlm auth",
 		"fruit:aapl",
+		"server multi channel support",
 	} {
 		if strings.HasPrefix(lower, prefix+" =") || strings.HasPrefix(lower, prefix+"=") {
 			return true
@@ -811,12 +927,25 @@ func normalizeMainSmbConfWithConfig(content string, cfg SmbGlobalConfig) string 
 	rawLines := strings.Split(content, "\n")
 	var cleanLines []string
 	inGlobal := false
+	inGlobalAux := false
 	for _, line := range rawLines {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(trimmed)
 		compact := strings.ReplaceAll(lower, " ", "")
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 			inGlobal = strings.EqualFold(trimmed, "[global]")
+			inGlobalAux = false
+		}
+		if inGlobal && lower == "# nas_global_aux_begin" {
+			inGlobalAux = true
+			continue
+		}
+		if inGlobal && lower == "# nas_global_aux_end" {
+			inGlobalAux = false
+			continue
+		}
+		if inGlobalAux {
+			continue
 		}
 		if strings.HasPrefix(compact, "include=/etc/samba/nas-shares.conf") ||
 			strings.HasPrefix(compact, "include=/etc/samba/conf.d/") ||
@@ -894,6 +1023,10 @@ func (m *Manager) syncSambaMasterConfig() error {
 			continue
 		}
 		sb.WriteString(m.generateSmbConfig(s))
+		sb.WriteString("\n")
+	}
+	if m.smbGlobal.EnableHomes {
+		sb.WriteString(m.generateSmbHomesConfig())
 		sb.WriteString("\n")
 	}
 
@@ -1183,6 +1316,33 @@ func (m *Manager) DeleteSmb(name string) error {
 	return err
 }
 
+func (m *Manager) generateSmbHomesConfig() string {
+	var sb strings.Builder
+	sb.WriteString("# Managed by Debian NAS (User Home Shares)\n[homes]\n")
+	sb.WriteString("   comment = Home Directories\n")
+	if strings.TrimSpace(m.smbGlobal.HomesPath) != "" {
+		base := strings.TrimRight(strings.TrimSpace(m.smbGlobal.HomesPath), "/")
+		_ = os.MkdirAll(base, 0775)
+		for u := range m.users {
+			uDir := filepath.Join(base, u)
+			if _, err := os.Stat(uDir); os.IsNotExist(err) {
+				if os.MkdirAll(uDir, 0770) == nil {
+					_, _ = m.execCmd(3*time.Second, "chown", u+":nasusers", uDir)
+				}
+			}
+		}
+		sb.WriteString(fmt.Sprintf("   path = %s/%%S\n", base))
+	}
+	sb.WriteString("   browseable = no\n")
+	sb.WriteString("   read only = no\n")
+	sb.WriteString("   writable = yes\n")
+	sb.WriteString("   create mask = 0660\n")
+	sb.WriteString("   directory mask = 0770\n")
+	sb.WriteString("   force group = nasusers\n")
+	sb.WriteString("   valid users = %S\n")
+	return sb.String()
+}
+
 func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	readOnly := "no"
 	writable := "yes"
@@ -1225,7 +1385,11 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("# Managed by Debian NAS\n# nas_preset = %s\n[%s]\n", preset, s.Name))
+	sb.WriteString(fmt.Sprintf("# Managed by Debian NAS\n# nas_preset = %s\n", preset))
+	if s.RecycleBin && s.RecycleRetentionDays > 0 {
+		sb.WriteString(fmt.Sprintf("# nas_recycle_days = %d\n", s.RecycleRetentionDays))
+	}
+	sb.WriteString(fmt.Sprintf("[%s]\n", s.Name))
 	sb.WriteString(fmt.Sprintf("   path = %s\n", s.Path))
 	if s.Comment != "" {
 		sb.WriteString(fmt.Sprintf("   comment = %s\n", s.Comment))
@@ -1327,8 +1491,14 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	if s.TimeMachine {
 		vfsObjs = append(vfsObjs, "catia", "fruit", "streams_xattr")
 	}
+	if s.ShadowCopies {
+		vfsObjs = append(vfsObjs, "shadow_copy2")
+	}
 	if s.RecycleBin {
 		vfsObjs = append(vfsObjs, "recycle")
+	}
+	if s.AuditLog {
+		vfsObjs = append(vfsObjs, "full_audit")
 	}
 	if len(vfsObjs) > 0 {
 		sb.WriteString(fmt.Sprintf("   vfs objects = %s\n", strings.Join(vfsObjs, " ")))
@@ -1338,12 +1508,37 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 		sb.WriteString("   fruit:metadata = stream\n")
 		sb.WriteString("   fruit:nfs_aces = no\n")
 	}
+	if s.ShadowCopies {
+		sf := strings.TrimSpace(s.ShadowFormat)
+		if sf == "" {
+			sf = "auto-%Y-%m-%d_%H-%M"
+		}
+		sb.WriteString("   shadow:snapdir = .zfs/snapshot\n")
+		sb.WriteString("   shadow:snapdirseverywhere = yes\n")
+		sb.WriteString("   shadow:sort = desc\n")
+		sb.WriteString("   shadow:localtime = yes\n")
+		sb.WriteString(fmt.Sprintf("   shadow:format = %s\n", sf))
+	}
 	if s.RecycleBin {
 		sb.WriteString("   recycle:repository = .recycle/%U\n")
 		sb.WriteString("   recycle:keeptree = yes\n")
 		sb.WriteString("   recycle:versions = yes\n")
 		sb.WriteString("   recycle:touch = yes\n")
 		sb.WriteString("   recycle:exclude = *.tmp,*.temp,~$*,*.~lock*\n")
+	}
+	if s.AuditLog {
+		sb.WriteString("   full_audit:prefix = %u|%I|%S\n")
+		sb.WriteString("   full_audit:success = connect openat pwrite renameat unlinkat mkdirat rmdir\n")
+		sb.WriteString("   full_audit:failure = connect\n")
+		sb.WriteString("   full_audit:facility = LOCAL7\n")
+		sb.WriteString("   full_audit:priority = NOTICE\n")
+	}
+	if auxLines, _, err := SanitizeSmbAuxParams(s.AuxParams); err == nil && len(auxLines) > 0 {
+		sb.WriteString("   # nas_aux_begin\n")
+		for _, al := range auxLines {
+			sb.WriteString("   " + al + "\n")
+		}
+		sb.WriteString("   # nas_aux_end\n")
 	}
 
 	return sb.String()

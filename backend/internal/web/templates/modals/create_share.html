@@ -163,6 +163,8 @@
       <input type="hidden" name="access_based_enum" :value="shareForm.access_based_enum ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
       <input type="hidden" name="veto_files" :value="shareForm.veto_files ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
       <input type="hidden" name="immediate_sync" :value="shareForm.immediate_sync ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+      <input type="hidden" name="shadow_copies" :value="shareForm.shadow_copies ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
+      <input type="hidden" name="audit_log" :value="shareForm.audit_log ? 'true' : 'false'" :disabled="shareForm.proto !== 'smb'">
 
       <!-- Collapsible Enterprise / Advanced SMB Options -->
       <div x-show="shareForm.proto === 'smb'" style="margin-bottom: 0.85rem; border: 1px solid var(--pf-border-color); border-radius: 5px; background: rgba(15, 23, 42, 0.35);">
@@ -236,6 +238,46 @@
                 <span class="text-dim" style="display: block; font-size: 0.69rem;">Recommended for Docker bind-mounts (e.g. Paperless-ngx <code>consume</code>) &amp; scanners so <code>IN_CLOSE_WRITE</code> fires immediately without SMB caching delay.</span>
               </span>
             </label>
+
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; grid-column: 1 / -1;">
+              <input type="checkbox" x-model="shareForm.shadow_copies" style="width: auto; margin: 2px 0 0 0;">
+              <span>
+                <strong>Windows Previous Versions / Shadow Copies</strong> (<code>vfs_shadow_copy2</code>)
+                <span class="text-dim" style="display: block; font-size: 0.69rem;">Exposes ZFS snapshots under Windows Explorer <em>Properties → Previous Versions</em>.</span>
+              </span>
+            </label>
+
+            <div class="form-group" style="margin-bottom: 0.25rem;" x-show="shareForm.shadow_copies" x-cloak>
+              <label>Shadow Copy Snapshot Format</label>
+              <input type="text" name="shadow_format" x-model="shareForm.shadow_format" :disabled="shareForm.proto !== 'smb' || !shareForm.shadow_copies" class="font-mono" placeholder="auto-%Y-%m-%d_%H-%M">
+              <span class="text-dim" style="font-size: 0.68rem;">Matches your Snapshot Tasks naming schema (default: <code>auto-%Y-%m-%d_%H-%M</code>).</span>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0.25rem;" x-show="shareForm.recycle_bin" x-cloak>
+              <label>Recycle Bin Auto-Purge</label>
+              <select name="recycle_retention_days" x-model.number="shareForm.recycle_retention_days" :disabled="shareForm.proto !== 'smb' || !shareForm.recycle_bin">
+                <option value="0">Never auto-purge (Keep indefinitely)</option>
+                <option value="7">Purge deleted files older than 7 days</option>
+                <option value="14">Purge deleted files older than 14 days</option>
+                <option value="30">Purge deleted files older than 30 days</option>
+                <option value="90">Purge deleted files older than 90 days</option>
+                <option value="180">Purge deleted files older than 180 days</option>
+              </select>
+            </div>
+
+            <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; grid-column: 1 / -1;">
+              <input type="checkbox" x-model="shareForm.audit_log" style="width: auto; margin: 2px 0 0 0;">
+              <span>
+                <strong>SMB File Audit Logging</strong> (<code>vfs_full_audit</code> → syslog / journal)
+                <span class="text-dim" style="display: block; font-size: 0.69rem;">Logs connect, file open/write, rename, delete, and mkdir events per user &amp; IP.</span>
+              </span>
+            </label>
+
+            <div class="form-group" style="margin-bottom: 0.1rem; grid-column: 1 / -1;">
+              <label>Custom Auxiliary Parameters (<code>smb.conf</code> share section)</label>
+              <textarea name="aux_params" x-model="shareForm.aux_params" :disabled="shareForm.proto !== 'smb'" rows="2" class="font-mono" placeholder="e.g. smb2 leases = no&#10;veto oplock files = /*.pdf/" style="width: 100%; font-size: 0.74rem;"></textarea>
+              <span class="text-dim" style="font-size: 0.68rem;">Optional <code>key = value</code> directives (section brackets &amp; shell hooks are blocked for safety).</span>
+            </div>
           </div>
         </div>
       </div>

@@ -221,7 +221,9 @@
           name: '', origName: '', path: '', origPath: '', comment: '',
           preset: 'default', time_machine: false, proto: 'smb', access: 'restricted',
           allowed_clients: '*', users: [], ro_users: [],
-          browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false, immediate_sync: false,
+          browseable: true, access_based_enum: false, recycle_bin: false, recycle_retention_days: 0,
+          shadow_copies: false, shadow_format: 'auto-%Y-%m-%d_%H-%M', audit_log: false,
+          veto_files: false, immediate_sync: false, aux_params: '',
           smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
           perm_mode: '0664:2775', enabled: true,
           nfs_preset: 'default', nfs_comment: '', sync_mode: 'sync', squash_mode: 'no_root_squash',
@@ -822,7 +824,9 @@
             name: name || '', origName: '', path: targetPath, origPath: '', comment: '',
             preset: 'default', time_machine: false, proto: proto || 'smb', access: 'restricted',
             allowed_clients: '*', users: [], ro_users: [],
-            browseable: true, access_based_enum: false, recycle_bin: false, veto_files: false, immediate_sync: false,
+            browseable: true, access_based_enum: false, recycle_bin: false, recycle_retention_days: 0,
+            shadow_copies: false, shadow_format: 'auto-%Y-%m-%d_%H-%M', audit_log: false,
+            veto_files: false, immediate_sync: false, aux_params: '',
             smb_encrypt: 'default', hosts_allow: '', hosts_deny: '', force_user: '',
             perm_mode: '0664:2775', enabled: true,
             nfs_preset: 'default', nfs_comment: '', sync_mode: 'sync', squash_mode: 'no_root_squash',
@@ -863,8 +867,13 @@
           const browseable = !(ds && ds.browseable === 'false');
           const abe = Boolean(ds && ds.abe === 'true');
           const recycle = Boolean(ds && ds.recycle === 'true');
+          const recycleDays = (ds && ds.recycleDays && Number(ds.recycleDays) > 0) ? Number(ds.recycleDays) : 0;
+          const shadowCopies = Boolean(ds && ds.shadowCopies === 'true');
+          const shadowFormat = (ds && ds.shadowFormat) ? ds.shadowFormat : 'auto-%Y-%m-%d_%H-%M';
+          const auditLog = Boolean(ds && ds.auditLog === 'true');
           const veto = Boolean(ds && ds.veto === 'true');
           const immediateSync = Boolean((ds && ds.immediateSync === 'true') || preset === 'scanner');
+          const auxParams = (ds && ds.auxParams) ? ds.auxParams : '';
           const smbEncrypt = (ds && ds.encrypt) ? ds.encrypt : 'default';
           const hostsAllow = (ds && ds.hostsAllow) ? ds.hostsAllow : '';
           const hostsDeny = (ds && ds.hostsDeny) ? ds.hostsDeny : '';
@@ -874,7 +883,7 @@
           this.isEditingShare = true;
           this.shareFormError = '';
           this.showSmbAdvanced = Boolean(
-            preset === 'scanner' || preset === 'private' || !browseable || abe || recycle || veto || immediateSync ||
+            preset === 'scanner' || preset === 'private' || !browseable || abe || recycle || shadowCopies || auditLog || veto || immediateSync || auxParams ||
             (smbEncrypt && smbEncrypt !== 'default') || hostsAllow || hostsDeny || forceUser || !enabled || permMode !== '0664:2775'
           );
           this.shareForm = {
@@ -893,8 +902,13 @@
             browseable: browseable,
             access_based_enum: abe,
             recycle_bin: recycle,
+            recycle_retention_days: recycleDays,
+            shadow_copies: shadowCopies,
+            shadow_format: shadowFormat,
+            audit_log: auditLog,
             veto_files: veto,
             immediate_sync: immediateSync,
+            aux_params: auxParams,
             smb_encrypt: smbEncrypt,
             hosts_allow: hostsAllow,
             hosts_deny: hostsDeny,

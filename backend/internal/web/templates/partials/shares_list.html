@@ -10,6 +10,10 @@
   {{$localMaster := true}}
   {{$wsdd := true}}
   {{$appleExt := true}}
+  {{$multichannel := false}}
+  {{$enableHomes := false}}
+  {{$homesPath := ""}}
+  {{$globalAux := ""}}
   {{if .SmbGlobal}}
     {{if .SmbGlobal.Workgroup}}{{$wg = .SmbGlobal.Workgroup}}{{end}}
     {{$nb = .SmbGlobal.NetbiosName}}
@@ -21,6 +25,10 @@
     {{$localMaster = .SmbGlobal.LocalMaster}}
     {{$wsdd = .SmbGlobal.EnableWsdd}}
     {{$appleExt = .SmbGlobal.AppleExtensions}}
+    {{$multichannel = .SmbGlobal.Multichannel}}
+    {{$enableHomes = .SmbGlobal.EnableHomes}}
+    {{$homesPath = .SmbGlobal.HomesPath}}
+    {{$globalAux = .SmbGlobal.AuxParams}}
   {{end}}
   {{$uncHost := "debian-nas"}}
   {{if $nb}}
@@ -55,6 +63,16 @@
         {{if $ntlmv1}}
         <span class="badge font-mono" style="background: rgba(14,165,233,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); font-size: 0.72rem; padding: 2px 7px;" title="NTLMv1 authentication permitted for network printers & scanners">
           🖨️ Scanner Auth (NTLMv1)
+        </span>
+        {{end}}
+        {{if $multichannel}}
+        <span class="badge font-mono" style="background: rgba(168,85,247,0.16); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.34); font-size: 0.72rem; padding: 2px 7px;" title="SMB3 Multichannel active">
+          🔀 Multichannel
+        </span>
+        {{end}}
+        {{if $enableHomes}}
+        <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.34); font-size: 0.72rem; padding: 2px 7px;" title="Per-user [homes] share active">
+          🏠 Homes Active
         </span>
         {{end}}
         {{if .Inotify.MaxUserWatches}}
@@ -157,6 +175,31 @@
             <input type="checkbox" name="apple_extensions" value="true" data-bool-for="apple_extensions" {{if $appleExt}}checked{{end}} style="width: auto; margin: 0;">
             <span><strong>Apple SMB2/3 Extensions</strong> (<code>fruit:aapl = yes</code> for Finder &amp; Time Machine)</span>
           </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="multichannel" value="false">
+            <input type="checkbox" name="multichannel" value="true" data-bool-for="multichannel" {{if $multichannel}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>SMB3 Multichannel</strong> (<code>server multi channel support</code> for multi-NIC speed)</span>
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="enable_homes" value="false">
+            <input type="checkbox" name="enable_homes" value="true" data-bool-for="enable_homes" {{if $enableHomes}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Enable User Home Shares</strong> (<code>[homes]</code> private folder per user)</span>
+          </label>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.85rem; margin-top: 0.75rem;">
+          <div class="form-group" style="margin-bottom: 0.25rem;">
+            <label>Home Shares Base Path (Optional, when Homes enabled)</label>
+            <input type="text" name="homes_path" value="{{$homesPath}}" placeholder="Empty = Linux /home/%U, or e.g. /mnt/DATA/homes">
+            <span class="text-dim" style="font-size: 0.68rem;">Auto-creates per-user folders under this ZFS path (<code>path/username</code>).</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.25rem;">
+            <label>Global Auxiliary Parameters (<code>smb.conf [global]</code>)</label>
+            <textarea name="aux_params" rows="2" class="font-mono" placeholder="e.g. smb2 leases = no&#10;deadtime = 10" style="width: 100%; font-size: 0.74rem;">{{$globalAux}}</textarea>
+          </div>
         </div>
 
         <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.95rem;">
@@ -231,7 +274,13 @@
               </span>
               {{end}}
               {{if $s.RecycleBin}}
-              <span class="badge font-mono" style="background: rgba(34,197,94,0.14); color: #86efac; border: 1px solid rgba(34,197,94,0.28); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Recycle Bin (.recycle/%U)">♻️ Recycle</span>
+              <span class="badge font-mono" style="background: rgba(34,197,94,0.14); color: #86efac; border: 1px solid rgba(34,197,94,0.28); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Recycle Bin (.recycle/%U)">♻️ Recycle{{if gt $s.RecycleRetentionDays 0}} ({{$s.RecycleRetentionDays}}d){{end}}</span>
+              {{end}}
+              {{if $s.ShadowCopies}}
+              <span class="badge font-mono" style="background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Windows Previous Versions (vfs_shadow_copy2)">🕰️ Shadow Copies</span>
+              {{end}}
+              {{if $s.AuditLog}}
+              <span class="badge font-mono" style="background: rgba(244,63,94,0.14); color: #fda4af; border: 1px solid rgba(244,63,94,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="SMB File Audit Logging (vfs_full_audit)">📝 Audit</span>
               {{end}}
               {{if $s.AccessBasedEnum}}
               <span class="badge font-mono" style="background: rgba(168,85,247,0.15); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.3); padding: 1px 5px; border-radius: 3px; font-size: 0.68rem;" title="Access-Based Share Enumeration">🛡️ ABE</span>
@@ -301,8 +350,13 @@
                 data-browseable="{{if isUnbrowseable $s}}false{{else}}true{{end}}"
                 data-abe="{{$s.AccessBasedEnum}}"
                 data-recycle="{{$s.RecycleBin}}"
+                data-recycle-days="{{$s.RecycleRetentionDays}}"
+                data-shadow-copies="{{$s.ShadowCopies}}"
+                data-shadow-format="{{$s.ShadowFormat}}"
+                data-audit-log="{{$s.AuditLog}}"
                 data-veto="{{$s.VetoFiles}}"
                 data-immediate-sync="{{$s.ImmediateSync}}"
+                data-aux-params="{{$s.AuxParams}}"
                 data-encrypt="{{$s.SmbEncrypt}}"
                 data-hosts-allow="{{$s.HostsAllow}}"
                 data-hosts-deny="{{$s.HostsDeny}}"
