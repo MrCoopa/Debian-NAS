@@ -108,6 +108,7 @@ type ViewData struct {
 	CompletedCount   int
 	AlertCount       int
 	HasCriticalAlert bool
+	HasPoolWarning   bool
 	NotifyConfig     notify.Config
 	NotifyHistory    []notify.DeliveryLog
 	HasEmailPassword bool
@@ -525,6 +526,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 	var completed []JobItem
 	var alerts []NotificationItem
 	hasCritical := false
+	hasPoolWarning := false
 
 	// 1. ZFS Pools: Health alerts, VDEV errors, capacity warnings, and Scrub jobs
 	for _, p := range vd.Pools {
@@ -533,6 +535,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 		}
 		health := string(p.Health)
 		if health != "" && health != "ONLINE" {
+			hasPoolWarning = true
 			sev := "warning"
 			if health == "SUSPENDED" || health == "FAULTED" || health == "DEGRADED" {
 				sev = "error"
@@ -559,6 +562,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 		}
 		for _, v := range p.Vdevs {
 			if v.IsDisk && (v.ReadErrors > 0 || v.WriteErrors > 0 || v.CksumErrors > 0) {
+				hasPoolWarning = true
 				title := fmt.Sprintf("VDEV %s (%s) reported I/O errors", v.Name, p.Name)
 				msg := fmt.Sprintf("Read: %d | Write: %d | Checksum: %d", v.ReadErrors, v.WriteErrors, v.CksumErrors)
 				alerts = append(alerts, NotificationItem{
@@ -576,6 +580,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 			}
 		}
 		if p.CapPercent >= 85 {
+			hasPoolWarning = true
 			title := fmt.Sprintf("Pool %s capacity at %d%%", p.Name, p.CapPercent)
 			msg := fmt.Sprintf("Available: %s (ZFS write performance degrades above 85%%)", p.FreeHuman)
 			alerts = append(alerts, NotificationItem{
@@ -960,8 +965,8 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 	copy(eventsCopy, s.events)
 	s.eventMu.RUnlock()
 
-	for _, ev := range eventsCopy {
-		if ev.Severity == "error" {
+	for _, al := range alerts {
+		if al.Severity == "error" {
 			hasCritical = true
 		}
 	}
@@ -974,6 +979,7 @@ func (s *Server) populateNotificationsAndJobs(vd *ViewData) {
 	vd.CompletedCount = len(completed)
 	vd.AlertCount = len(alerts)
 	vd.HasCriticalAlert = hasCritical
+	vd.HasPoolWarning = hasPoolWarning
 }
 
 func (s *Server) renderUIPartial(w http.ResponseWriter, tmpl string, data *ViewData) {

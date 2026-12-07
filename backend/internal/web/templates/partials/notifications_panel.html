@@ -96,8 +96,8 @@
       </div>
       <div style="background: #1b1b1e; padding: 0.45rem 0.6rem; text-align: center; cursor: pointer;" @click="setTab('pools'); notifOpen = false" title="View ZFS Pools">
         <div style="color: #9ca3af; font-size: 0.65rem; text-transform: uppercase;">Pools</div>
-        <div style="font-weight: 700; color: {{if .HasCriticalAlert}}#ef4444{{else}}#10b981{{end}}; margin-top: 1px;">
-          {{if .Pools}}{{len .Pools}}{{else}}0{{end}} {{if .HasCriticalAlert}}WARN{{else}}OK{{end}}
+        <div style="font-weight: 700; color: {{if .HasPoolWarning}}#ef4444{{else}}#10b981{{end}}; margin-top: 1px;">
+          {{if .Pools}}{{len .Pools}}{{else}}0{{end}} {{if .HasPoolWarning}}WARN{{else}}OK{{end}}
         </div>
       </div>
       <div style="background: #1b1b1e; padding: 0.45rem 0.6rem; text-align: center; cursor: pointer;" @click="setTab('protection'); notifOpen = false" title="View Data Protection &amp; Jobs">

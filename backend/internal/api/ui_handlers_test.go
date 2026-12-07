@@ -2194,6 +2194,36 @@ func TestUI_ServicesNetworkReplicationTLSBackup(t *testing.T) {
 	}
 }
 
+func TestUI_PoolWarningNotTriggeredByEventHistory(t *testing.T) {
+	srv := createTestServer(t)
+	// Record an old/past error event in Event Log while all ZFS pools are ONLINE
+	srv.recordEvent("Previous form error", "error")
+
+	vd := srv.buildPartialViewData(viewFetchMask{
+		pools: true, disks: true, system: true,
+	})
+	if vd.HasPoolWarning {
+		t.Fatalf("expected HasPoolWarning=false when all pools are healthy despite historical event log errors")
+	}
+	if vd.HasCriticalAlert {
+		t.Fatalf("expected HasCriticalAlert=false when AlertCount=0 despite historical event log errors")
+	}
+
+	req := httptest.NewRequest("GET", "/ui/partials/notifications", nil)
+	rr := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rr, req)
+	body := rr.Body.String()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("notifications partial status=%d", rr.Code)
+	}
+	if strings.Contains(body, "WARN") {
+		t.Fatalf("expected healthy pools badge (OK), got WARN in HTML: %s", body)
+	}
+	if !strings.Contains(body, "OK") {
+		t.Fatalf("expected OK in pools status badge, got: %s", body)
+	}
+}
+
 
 
 
