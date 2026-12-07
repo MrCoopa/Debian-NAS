@@ -495,14 +495,17 @@
         },
         openReplTaskModal: false,
         isEditingReplTask: false,
+        replCustomTarget: false,
         replForm: { id: '', name: '', source_dataset: '', target_dataset: '', transport: 'LOCAL', ssh_host: '', ssh_port: 22, ssh_user: 'root', recursive: true, compressed: true, raw_send: false, schedule: '0 3 * * *', enabled: true },
         openCreateReplTask() {
           this.isEditingReplTask = false;
+          this.replCustomTarget = false;
           this.replForm = { id: '', name: '', source_dataset: '', target_dataset: '', transport: 'LOCAL', ssh_host: '', ssh_port: 22, ssh_user: 'root', recursive: true, compressed: true, raw_send: false, schedule: '0 3 * * *', enabled: true };
           this.openReplTaskModal = true;
         },
         openEditReplTask(ds) {
           this.isEditingReplTask = true;
+          this.replCustomTarget = false;
           this.replForm = {
             id: (ds && ds.id) || '',
             name: (ds && ds.name) || '',
@@ -519,6 +522,17 @@
             enabled: Boolean(ds && ds.enabled === 'true')
           };
           this.openReplTaskModal = true;
+          this.$nextTick(() => {
+            const sel = document.getElementById('repl-target-select');
+            const target = (this.replForm.target_dataset || '').trim();
+            if (this.replForm.transport === 'LOCAL' && target && sel && sel.options) {
+              let found = false;
+              for (let i = 0; i < sel.options.length; i++) {
+                if (sel.options[i].value === target) { found = true; break; }
+              }
+              if (!found) this.replCustomTarget = true;
+            }
+          });
         },
         openCloudDetailsModal: false,
         cloudDetailsJobId: '',

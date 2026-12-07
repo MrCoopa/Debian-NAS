@@ -16,7 +16,8 @@
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
         <div class="form-group">
           <label>Transport Mode</label>
-          <select name="transport" x-model="replForm.transport">
+          <select name="transport" x-model="replForm.transport"
+                  @change="if (replForm.transport === 'LOCAL') { const sel = document.getElementById('repl-target-select'); const t = (replForm.target_dataset || '').trim(); let found = false; if (t && sel && sel.options) { for (let i = 0; i < sel.options.length; i++) { if (sel.options[i].value === t) { found = true; break; } } replCustomTarget = !found; } else { replCustomTarget = false; } }">
             <option value="LOCAL">LOCAL (Same NAS · Second Pool / Disk)</option>
             <option value="SSH">SSH (Remote ZFS Server)</option>
           </select>
@@ -24,7 +25,8 @@
 
         <div class="form-group">
           <label>Source ZFS Dataset</label>
-          <select name="source_dataset" x-model="replForm.source_dataset" required>
+          <select name="source_dataset" x-model="replForm.source_dataset" required
+                  @change="if (replForm.transport === 'LOCAL' && !replCustomTarget && replForm.target_dataset === replForm.source_dataset) replForm.target_dataset = ''">
             <option value="">Select Source Dataset...</option>
             {{range $ds := .Datasets}}
               {{if eq $ds.Type "filesystem"}}
@@ -36,8 +38,29 @@
       </div>
 
       <div class="form-group">
-        <label>Target ZFS Dataset (Destination Pool/Dataset)</label>
-        <input type="text" name="target_dataset" x-model="replForm.target_dataset" required placeholder="e.g. BACKUP-POOL/replica/Fileshare">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem;">
+          <label style="margin-bottom: 0;">Target ZFS Dataset (Destination Pool/Dataset)</label>
+          <button type="button" x-show="replForm.transport === 'LOCAL'" x-cloak
+                  @click="replCustomTarget = !replCustomTarget"
+                  style="background: none; border: none; color: #38bdf8; cursor: pointer; font-size: 0.75rem; padding: 0; text-decoration: underline;"
+                  x-text="replCustomTarget ? 'Pick from Local Datasets' : 'Enter Custom / New Dataset'"></button>
+        </div>
+        <input type="hidden" name="target_dataset" :value="replForm.target_dataset">
+        <select id="repl-target-select"
+                x-show="replForm.transport === 'LOCAL' && !replCustomTarget"
+                x-model="replForm.target_dataset"
+                :required="replForm.transport === 'LOCAL' && !replCustomTarget">
+          <option value="">Select Target Dataset...</option>
+          {{range $ds := .Datasets}}
+            {{if eq $ds.Type "filesystem"}}
+              <option value="{{$ds.Name}}" :disabled="replForm.source_dataset === '{{$ds.Name}}'">{{$ds.Name}}</option>
+            {{end}}
+          {{end}}
+        </select>
+        <input type="text" x-show="replForm.transport === 'SSH' || replCustomTarget" x-cloak
+               x-model="replForm.target_dataset"
+               :required="replForm.transport === 'SSH' || replCustomTarget"
+               placeholder="e.g. BACKUP-POOL/replica/Fileshare">
         <span class="text-dim" style="font-size: 0.71rem;">Target parent pool/dataset must already exist on the destination.</span>
       </div>
 
