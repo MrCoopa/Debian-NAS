@@ -234,8 +234,8 @@
             <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer; font-size: 0.78rem; grid-column: 1 / -1;">
               <input type="checkbox" x-model="shareForm.immediate_sync" style="width: auto; margin: 2px 0 0 0;">
               <span>
-                <strong>Instant Host / Docker Inotify Sync</strong> (<code>oplocks = no</code>, <code>strict sync = yes</code>, <code>aio = 0</code>)
-                <span class="text-dim" style="display: block; font-size: 0.69rem;">Recommended for Docker bind-mounts (e.g. Paperless-ngx <code>consume</code>) &amp; scanners so <code>IN_CLOSE_WRITE</code> fires immediately without SMB caching delay.</span>
+                <strong>Instant Host / Docker Inotify Sync</strong> (<code>oplocks = no</code>, <code>durable handles = no</code>, <code>strict sync = yes</code>, <code>sync always = yes</code>, <code>aio = 0</code>)
+                <span class="text-dim" style="display: block; font-size: 0.69rem;">Recommended for Docker bind-mounts (e.g. Paperless-ngx <code>consume</code>) &amp; scanners so <code>smbd</code> flushes and closes file handles immediately, firing <code>IN_CLOSE_WRITE</code> without SMB caching or durable-handle delay.</span>
               </span>
             </label>
 

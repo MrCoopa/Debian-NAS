@@ -48,6 +48,16 @@ func TestGenerateSmbConfig(t *testing.T) {
 	if strings.Contains(conf, "fruit:aapl = yes") {
 		t.Errorf("fruit:aapl = yes belongs in [global], not share section:\n%s", conf)
 	}
+	for _, globalOnly := range []string{"kernel oplocks =", "change notify =", "kernel change notify ="} {
+		if strings.Contains(conf, globalOnly) {
+			t.Errorf("global-only Samba directive %q must not be emitted inside share section:\n%s", globalOnly, conf)
+		}
+	}
+	for _, syncOnly := range []string{"durable handles = no", "sync always = yes", "use sendfile = no"} {
+		if strings.Contains(conf, syncOnly) {
+			t.Errorf("standard share without ImmediateSync must not emit %q:\n%s", syncOnly, conf)
+		}
+	}
 	if !strings.Contains(conf, "fruit:metadata = stream") {
 		t.Errorf("expected fruit:metadata = stream for Time Machine share:\n%s", conf)
 	}
@@ -108,6 +118,11 @@ func TestNormalizeMainSmbConf_KeepsGlobalIntact(t *testing.T) {
 	}
 	if !strings.Contains(normalized, "map to guest = Bad User") {
 		t.Fatalf("expected 'map to guest = Bad User' in [global] so Windows Explorer can browse \\\\debian-nas root shares via IPC$, got:\n%s", normalized)
+	}
+	for _, wantGlobal := range []string{"change notify = yes", "kernel change notify = yes", "kernel oplocks = no"} {
+		if !strings.Contains(normalized, wantGlobal) {
+			t.Fatalf("expected global-only directive %q in [global], got:\n%s", wantGlobal, normalized)
+		}
 	}
 	// Idempotency check
 	secondPass := normalizeMainSmbConf(normalized)
@@ -399,9 +414,12 @@ func TestEnterpriseSmbSharePresetsAndRoundTrip(t *testing.T) {
 		"browseable = no",
 		"oplocks = no",
 		"level2 oplocks = no",
+		"durable handles = no",
 		"strict sync = yes",
+		"sync always = yes",
 		"aio write size = 0",
 		"aio read size = 0",
+		"use sendfile = no",
 		"smb encrypt = off",
 		"hosts allow = 192.168.2.50 192.168.2.0/24",
 		"force user = niklas",
@@ -440,9 +458,23 @@ func TestEnterpriseSmbSharePresetsAndRoundTrip(t *testing.T) {
 		t.Fatalf("SaveSmb(consumeShare) failed: %v", err)
 	}
 	consumeConf := m.generateSmbConfig(consumeShare)
-	for _, want := range []string{"oplocks = no", "level2 oplocks = no", "strict sync = yes", "aio write size = 0", "aio read size = 0"} {
+	for _, want := range []string{
+		"oplocks = no",
+		"level2 oplocks = no",
+		"durable handles = no",
+		"strict sync = yes",
+		"sync always = yes",
+		"aio write size = 0",
+		"aio read size = 0",
+		"use sendfile = no",
+	} {
 		if !strings.Contains(consumeConf, want) {
 			t.Errorf("expected %q in immediate_sync share config, got:\n%s", want, consumeConf)
+		}
+	}
+	for _, globalOnly := range []string{"kernel oplocks =", "change notify =", "kernel change notify ="} {
+		if strings.Contains(consumeConf, globalOnly) {
+			t.Errorf("global-only directive %q must not be emitted in immediate_sync share config:\n%s", globalOnly, consumeConf)
 		}
 	}
 	if !parsed.RecycleBin || !parsed.VetoFiles || parsed.SmbEncrypt != "off" {

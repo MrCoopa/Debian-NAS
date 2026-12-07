@@ -897,6 +897,7 @@ func isManagedSmbGlobalLine(lower string) bool {
 		"aio write size",
 		"change notify",
 		"kernel change notify",
+		"kernel oplocks",
 		"use sendfile",
 		"min receivefile size",
 		"getwd cache",
@@ -1245,6 +1246,11 @@ func (m *Manager) SaveSmb(s *SmbShare) error {
 		return err
 	}
 
+	prevImmediate := false
+	if existing, ok := m.smbShares[s.Name]; ok && existing != nil {
+		prevImmediate = existing.ImmediateSync || strings.EqualFold(strings.TrimSpace(existing.Preset), "scanner")
+	}
+
 	s.Path = filepath.ToSlash(filepath.Clean(s.Path))
 	m.smbShares[s.Name] = s
 
@@ -1288,7 +1294,17 @@ func (m *Manager) SaveSmb(s *SmbShare) error {
 		return fmt.Errorf("failed to commit samba share config: %w", err)
 	}
 
-	return m.syncSambaMasterConfig()
+	if err := m.syncSambaMasterConfig(); err != nil {
+		return err
+	}
+	// When ImmediateSync / scanner mode is active or toggled, disconnect stale SMB sessions on this
+	// share so clients immediately reconnect with oplocks=no / durable handles=no instead of keeping
+	// old cached handles from before the config reload.
+	curImmediate := s.ImmediateSync || strings.EqualFold(strings.TrimSpace(s.Preset), "scanner")
+	if curImmediate || prevImmediate != curImmediate {
+		m.closeSambaShares([]string{s.Name})
+	}
+	return nil
 }
 
 func (m *Manager) DeleteSmb(name string) error {
@@ -1409,8 +1425,6 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString(fmt.Sprintf("   directory mask = %s\n", dirMask))
 	sb.WriteString(fmt.Sprintf("   force create mode = %s\n", createMask))
 	sb.WriteString(fmt.Sprintf("   force directory mode = %s\n", forceDirMode))
-	sb.WriteString("   change notify = yes\n")
-	sb.WriteString("   kernel change notify = yes\n")
 	sb.WriteString("   ea support = yes\n")
 	sb.WriteString("   store dos attributes = yes\n")
 	sb.WriteString("   map archive = no\n")
@@ -1419,19 +1433,22 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   map readonly = no\n")
 	sb.WriteString("   strict locking = no\n")
 	if preset == "scanner" || s.ImmediateSync {
-		// Disable SMB oplocks/SMB2 leases & async I/O buffering so smbd flushes and closes files immediately,
-		// ensuring embedded MFP scanners succeed AND host/Docker inotify (e.g. Paperless consume) receives IN_CLOSE_WRITE without delay.
+		// Disable SMB oplocks (also disables SMB2 leases on this share), durable handles, and async/sendfile
+		// buffering so smbd flushes synchronously and closes Linux FDs immediately on ZFS — ensuring embedded
+		// MFP scanners succeed AND host/Docker inotify watchers (e.g. Paperless consume) receive IN_CLOSE_WRITE without delay.
 		sb.WriteString("   strict sync = yes\n")
+		sb.WriteString("   sync always = yes\n")
 		sb.WriteString("   oplocks = no\n")
 		sb.WriteString("   level2 oplocks = no\n")
+		sb.WriteString("   durable handles = no\n")
 		sb.WriteString("   aio read size = 0\n")
 		sb.WriteString("   aio write size = 0\n")
+		sb.WriteString("   use sendfile = no\n")
 		sb.WriteString("   delete readonly = yes\n")
 	} else {
 		sb.WriteString("   oplocks = yes\n")
 		sb.WriteString("   level2 oplocks = yes\n")
 	}
-	sb.WriteString("   kernel oplocks = no\n")
 
 	switch strings.ToLower(strings.TrimSpace(s.SmbEncrypt)) {
 	case "desired":
