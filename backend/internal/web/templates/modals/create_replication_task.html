@@ -17,7 +17,7 @@
         <div class="form-group">
           <label>Transport Mode</label>
           <select name="transport" x-model="replForm.transport"
-                  @change="if (replForm.transport === 'LOCAL') { const sel = document.getElementById('repl-target-select'); const t = (replForm.target_dataset || '').trim(); let found = false; if (t && sel && sel.options) { for (let i = 0; i < sel.options.length; i++) { if (sel.options[i].value === t) { found = true; break; } } replCustomTarget = !found; } else { replCustomTarget = false; } }">
+                  @change="if (replForm.transport === 'LOCAL') { replCustomTarget = false; }">
             <option value="LOCAL">LOCAL (Same NAS · Second Pool / Disk)</option>
             <option value="SSH">SSH (Remote ZFS Server)</option>
           </select>
@@ -25,7 +25,7 @@
 
         <div class="form-group">
           <label>Source ZFS Dataset</label>
-          <select name="source_dataset" x-model="replForm.source_dataset" required
+          <select id="repl-source-select" name="source_dataset" x-model="replForm.source_dataset" required
                   @change="onReplSourceChanged()">
             <option value="">Select Source Dataset...</option>
             {{range $ds := .Datasets}}

@@ -528,11 +528,13 @@
         openEditReplTask(ds) {
           this.isEditingReplTask = true;
           this.replCustomTarget = false;
+          const src = (ds && ds.source) || '';
+          const target = (ds && ds.target) || '';
           this.replForm = {
             id: (ds && ds.id) || '',
             name: (ds && ds.name) || '',
-            source_dataset: (ds && ds.source) || '',
-            target_dataset: (ds && ds.target) || '',
+            source_dataset: src,
+            target_dataset: target,
             transport: (ds && ds.transport) || 'LOCAL',
             ssh_host: (ds && ds.sshHost) || '',
             ssh_port: (ds && ds.sshPort && Number(ds.sshPort) > 0) ? Number(ds.sshPort) : 22,
@@ -545,14 +547,13 @@
           };
           this.openReplTaskModal = true;
           this.$nextTick(() => {
-            const sel = document.getElementById('repl-target-select');
-            const target = (this.replForm.target_dataset || '').trim();
-            if (this.replForm.transport === 'LOCAL' && target && sel && sel.options) {
-              let found = false;
-              for (let i = 0; i < sel.options.length; i++) {
-                if (sel.options[i].value === target) { found = true; break; }
-              }
-              if (!found) this.replCustomTarget = true;
+            const srcSel = document.getElementById('repl-source-select');
+            if (srcSel && window.nasEnsureSelectValue && src) {
+              window.nasEnsureSelectValue(srcSel, src, v => this.replForm.source_dataset = v);
+            }
+            const tgtSel = document.getElementById('repl-target-select');
+            if (this.replForm.transport === 'LOCAL' && tgtSel && window.nasEnsureSelectValue && target) {
+              window.nasEnsureSelectValue(tgtSel, target, v => this.replForm.target_dataset = v);
             }
           });
         },
