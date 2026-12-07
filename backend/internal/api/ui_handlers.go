@@ -2918,9 +2918,9 @@ func (s *Server) handleUIActionAbortCloudSync(w http.ResponseWriter, r *http.Req
 	}
 
 	if err := s.cloudsync.AbortJob(id); err != nil {
-		s.setHXTrigger(w, "Abbrechen fehlgeschlagen: "+err.Error(), "error")
+		s.setHXTrigger(w, "Abort failed: "+err.Error(), "error")
 	} else {
-		s.setHXTrigger(w, "Cloud Sync Task sofort abgebrochen", "info", "cloudSyncUpdate", "refreshNotifications")
+		s.setHXTrigger(w, "Cloud Sync task aborted", "info", "cloudSyncUpdate", "refreshNotifications")
 	}
 	s.handleUIPartialCloudSync(w, r)
 }

@@ -83,26 +83,26 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
   };
 
   window.NAS_DASH_TILES = {
-    cpu_chart:   { label: "CPU Verlauf (RRD)",      desc: "Auslastungsverlauf nach Kategorien" },
-    cpu_gauge:   { label: "CPU Auslastung",         desc: "Live-Donut, Modell & Kerne/Threads" },
-    load_avg:    { label: "Load Average",           desc: "Systemlast (1 / 5 / 15 Minuten)" },
-    memory:      { label: "Arbeitsspeicher & ARC",  desc: "RAM-Nutzung & OpenZFS ARC Cache" },
-    filesystems: { label: "ZFS Dateisysteme",       desc: "Pools, Datasets, freier & belegter Platz" },
-    smart:       { label: "S.M.A.R.T. Laufwerke",   desc: "Schnellzugriff auf physische Disks" },
-    network:     { label: "Netzwerk & Durchsatz",   desc: "Interfaces, IP & Live-Traffic-Graph" },
-    services:    { label: "Systemdienste",          desc: "SSH, SMB/CIFS & OpenZFS Status" },
-    uptime:      { label: "Laufzeit (Uptime)",      desc: "Aktuelle Systemlaufzeit" },
-    system_time: { label: "Betriebssystem & Kernel",desc: "Debian-Version & aktiver Kernel" },
-    updates:     { label: "System-Updates",         desc: "GitHub-Update-Status & Schnellzugriff" }
+    cpu_chart:   { label: "CPU History (RRD)",      desc: "Utilization breakdown over time" },
+    cpu_gauge:   { label: "CPU Utilization",         desc: "Live donut, model & cores/threads" },
+    load_avg:    { label: "Load Average",           desc: "System load (1 / 5 / 15 minutes)" },
+    memory:      { label: "Memory & ARC",           desc: "RAM usage & OpenZFS ARC cache" },
+    filesystems: { label: "ZFS Filesystems",        desc: "Pools, datasets, used & free space" },
+    smart:       { label: "S.M.A.R.T. Drives",      desc: "Quick overview of physical disks" },
+    network:     { label: "Network & Throughput",   desc: "Interfaces, IP & live traffic graph" },
+    services:    { label: "System Services",        desc: "SSH, SMB/CIFS & OpenZFS status" },
+    uptime:      { label: "System Uptime",          desc: "Current uptime duration" },
+    system_time: { label: "OS & Kernel",            desc: "Debian version & running kernel" },
+    updates:     { label: "System Updates",         desc: "GitHub update status & quick link" }
   };
 
   window.NAS_DASH_COLORS = [
-    { id: "blue",    hex: "#008be5", label: "Blau" },
-    { id: "emerald", hex: "#10b981", label: "Grün" },
+    { id: "blue",    hex: "#008be5", label: "Blue" },
+    { id: "emerald", hex: "#10b981", label: "Green" },
     { id: "amber",   hex: "#f59e0b", label: "Amber" },
-    { id: "purple",  hex: "#a855f7", label: "Lila" },
-    { id: "rose",    hex: "#f43f5e", label: "Rot" },
-    { id: "slate",   hex: "#64748b", label: "Grau" }
+    { id: "purple",  hex: "#a855f7", label: "Purple" },
+    { id: "rose",    hex: "#f43f5e", label: "Red" },
+    { id: "slate",   hex: "#64748b", label: "Slate" }
   ];
 
   window.nasDefaultDashLayout = function () {
@@ -116,10 +116,10 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
         []
       ],
       sections: [
-        { id: "sec-perf",    title: "System & Performance",  color: "blue",    columns: 3, tiles: ["cpu_chart", "cpu_gauge", "load_avg", "memory"] },
-        { id: "sec-storage", title: "Storage & Festplatten", color: "emerald", columns: 2, tiles: ["filesystems", "smart"] },
-        { id: "sec-network", title: "Netzwerk & Dienste",    color: "purple",  columns: 2, tiles: ["network", "services"] },
-        { id: "sec-host",    title: "Host & Wartung",        color: "amber",   columns: 3, tiles: ["uptime", "system_time", "updates"] }
+        { id: "sec-perf",    title: "System & Performance", color: "blue",    columns: 3, tiles: ["cpu_chart", "cpu_gauge", "load_avg", "memory"] },
+        { id: "sec-storage", title: "Storage & Disks",      color: "emerald", columns: 2, tiles: ["filesystems", "smart"] },
+        { id: "sec-network", title: "Network & Services",   color: "purple",  columns: 2, tiles: ["network", "services"] },
+        { id: "sec-host",    title: "Host & Maintenance",   color: "amber",   columns: 3, tiles: ["uptime", "system_time", "updates"] }
       ],
       hidden: []
     };

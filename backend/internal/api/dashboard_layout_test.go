@@ -57,7 +57,7 @@ func TestDashboardLayoutStore_PersistenceAndNormalization(t *testing.T) {
 	if saved.Sections[0].Title != "Mein Speicher & ZFS" || saved.Sections[0].Color != "emerald" || saved.Sections[0].Columns != 2 {
 		t.Fatalf("unexpected section[0]: %+v", saved.Sections[0])
 	}
-	if saved.Sections[1].Title != "Gruppe 2" || saved.Sections[1].Color != "blue" || saved.Sections[1].Columns != 3 {
+	if saved.Sections[1].Title != "Section 2" || saved.Sections[1].Color != "blue" || saved.Sections[1].Columns != 3 {
 		t.Fatalf("expected sanitized fallback title/color/cols on section[1], got %+v", saved.Sections[1])
 	}
 

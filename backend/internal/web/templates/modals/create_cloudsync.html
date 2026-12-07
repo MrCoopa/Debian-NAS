@@ -156,7 +156,7 @@
         <label>Frequency Display Label (Optional)</label>
         <input type="text" name="frequency_text" x-model="cloudSyncForm.frequency_text" placeholder="Auto-generated from cron schedule (e.g. At 02:00 (02:00 AM), every day,...)">
         <span class="text-dim" style="font-size: 0.72rem; color: #a0a0a0;">
-          💡 Freier 5-teiliger Cronjob: <code>Minute Stunde Tag Monat Wochentag</code> (z.B. <code>0 2 * * *</code>, <code>*/15 * * * *</code>, <code>30 3 * * 1-5</code>). Leer lassen für automatische Erkennung.
+          💡 Custom 5-field cron schedule: <code>min hour day month weekday</code> (e.g. <code>0 2 * * *</code>, <code>*/15 * * * *</code>, <code>30 3 * * 1-5</code>). Leave blank for auto-detection.
         </span>
       </div>
 

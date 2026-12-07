@@ -161,21 +161,21 @@ func DefaultDashboardLayout() DashboardLayout {
 			},
 			{
 				ID:      "sec-storage",
-				Title:   "Storage & Festplatten",
+				Title:   "Storage & Disks",
 				Color:   "emerald",
 				Columns: 2,
 				Tiles:   []string{"filesystems", "smart"},
 			},
 			{
 				ID:      "sec-network",
-				Title:   "Netzwerk & Dienste",
+				Title:   "Network & Services",
 				Color:   "purple",
 				Columns: 2,
 				Tiles:   []string{"network", "services"},
 			},
 			{
 				ID:      "sec-host",
-				Title:   "Host & Wartung",
+				Title:   "Host & Maintenance",
 				Color:   "amber",
 				Columns: 3,
 				Tiles:   []string{"uptime", "system_time", "updates"},
@@ -235,7 +235,7 @@ func sanitizeSectionTitle(s string, idx int) string {
 		clean = strings.TrimSpace(string(runes[:60]))
 	}
 	if clean == "" {
-		return fmt.Sprintf("Gruppe %d", idx+1)
+		return fmt.Sprintf("Section %d", idx+1)
 	}
 	return clean
 }
