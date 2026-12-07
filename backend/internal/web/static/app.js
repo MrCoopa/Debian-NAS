@@ -2,6 +2,10 @@
 console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
 
 (function () {
+  // Prevent HTMX settle phase (Oe) from stripping Alpine-managed `style` (x-show) and `class` (:class) on swapped elements with IDs.
+  if (window.htmx && window.htmx.config) {
+    window.htmx.config.attributesToSettle = [];
+  }
   var lastActionSwap = {};
   window.currentTab = window.currentTab || "dashboard";
 
