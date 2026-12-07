@@ -457,8 +457,6 @@ func buildManagedGlobalOpts(cfg SmbGlobalConfig) []string {
 	}
 	if norm.Multichannel {
 		opts = append(opts, "   server multi channel support = yes")
-	} else {
-		opts = append(opts, "   server multi channel support = no")
 	}
 
 	opts = append(opts,
@@ -468,8 +466,6 @@ func buildManagedGlobalOpts(cfg SmbGlobalConfig) []string {
 		"   max open files = 65535",
 		"   aio read size = 1",
 		"   aio write size = 1",
-		"   change notify = yes",
-		"   kernel change notify = yes",
 		"   use sendfile = yes",
 		"   getwd cache = yes",
 		"   load printers = no",

@@ -1418,10 +1418,10 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	sb.WriteString("   map system = no\n")
 	sb.WriteString("   map readonly = no\n")
 	sb.WriteString("   strict locking = no\n")
-	sb.WriteString("   strict sync = yes\n")
 	if preset == "scanner" || s.ImmediateSync {
 		// Disable SMB oplocks/SMB2 leases & async I/O buffering so smbd flushes and closes files immediately,
 		// ensuring embedded MFP scanners succeed AND host/Docker inotify (e.g. Paperless consume) receives IN_CLOSE_WRITE without delay.
+		sb.WriteString("   strict sync = yes\n")
 		sb.WriteString("   oplocks = no\n")
 		sb.WriteString("   level2 oplocks = no\n")
 		sb.WriteString("   aio read size = 0\n")
@@ -1528,8 +1528,8 @@ func (m *Manager) generateSmbConfig(s *SmbShare) string {
 	}
 	if s.AuditLog {
 		sb.WriteString("   full_audit:prefix = %u|%I|%S\n")
-		sb.WriteString("   full_audit:success = connect openat pwrite renameat unlinkat mkdirat\n")
-		sb.WriteString("   full_audit:failure = connect\n")
+		sb.WriteString("   full_audit:success = openat pwrite renameat unlinkat mkdirat\n")
+		sb.WriteString("   full_audit:failure = none\n")
 		sb.WriteString("   full_audit:facility = LOCAL7\n")
 		sb.WriteString("   full_audit:priority = NOTICE\n")
 	}
