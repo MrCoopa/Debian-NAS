@@ -490,6 +490,22 @@ func TestZfsReplicationLifecycle(t *testing.T) {
 	}
 }
 
+func TestBuildReplicationSnapTag_UniquePerTaskAtSameSecond(t *testing.T) {
+	now := time.Unix(1796685314, 0)
+	tagA := buildReplicationSnapTag("repl_1111aaaa", now)
+	tagB := buildReplicationSnapTag("repl_2222bbbb", now)
+	if tagA == tagB {
+		t.Fatalf("two tasks scheduled at the exact same second must not share a snapshot tag: %q == %q", tagA, tagB)
+	}
+	if tagA != "repl-1111aaaa-1796685314" {
+		t.Fatalf("unexpected tagA format: %q", tagA)
+	}
+	if tagB != "repl-2222bbbb-1796685314" {
+		t.Fatalf("unexpected tagB format: %q", tagB)
+	}
+}
+
+
 
 
 

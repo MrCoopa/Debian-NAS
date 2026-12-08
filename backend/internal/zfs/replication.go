@@ -392,6 +392,21 @@ func (w *byteCountWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func buildReplicationSnapTag(taskID string, now time.Time) string {
+	cleanID := strings.TrimPrefix(strings.TrimSpace(taskID), "repl_")
+	var sb strings.Builder
+	for _, r := range cleanID {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			sb.WriteRune(r)
+		}
+	}
+	idPart := sb.String()
+	if idPart == "" {
+		return fmt.Sprintf("repl-%d", now.UnixNano())
+	}
+	return fmt.Sprintf("repl-%s-%d", idPart, now.Unix())
+}
+
 func buildZfsSendArgs(task ReplicationTask, baseSnap, newSnap string) []string {
 	args := []string{"send"}
 	if task.Recursive {
@@ -512,7 +527,7 @@ func (m *Manager) RunReplicationTask(id string) error {
 	go func() {
 		if m.mockMode || runtime.GOOS != "linux" {
 			time.Sleep(800 * time.Millisecond)
-			snapName := fmt.Sprintf("%s@repl-%s-%d", taskSnap.SourceDataset, taskSnap.ID, time.Now().Unix())
+			snapName := fmt.Sprintf("%s@%s", taskSnap.SourceDataset, buildReplicationSnapTag(taskSnap.ID, time.Now()))
 			m.replMu.Lock()
 			if cur, ok := m.replTasks[taskSnap.ID]; ok {
 				cur.State = "COMPLETED"
@@ -550,7 +565,7 @@ func (m *Manager) RunReplicationTask(id string) error {
 			}
 		}
 
-		snapTag := fmt.Sprintf("repl-%d", time.Now().Unix())
+		snapTag := buildReplicationSnapTag(taskSnap.ID, time.Now())
 		newSnap := taskSnap.SourceDataset + "@" + snapTag
 		snapArgs := []string{"snapshot"}
 		if taskSnap.Recursive {
@@ -653,19 +668,32 @@ func (m *Manager) RunReplicationTask(id string) error {
 		}
 		_, copyErr := io.Copy(io.MultiWriter(recvStdin, counter), sendStdout)
 		_ = recvStdin.Close()
+		if copyErr != nil {
+			// If zfs receive exited early (e.g. broken pipe), close the read end of zfs send's
+			// stdout pipe and terminate zfs send so it cannot deadlock forever writing into a
+			// full kernel pipe buffer while sendCmd.Wait() waits for it to exit.
+			_ = sendStdout.Close()
+			if sendCmd.Process != nil {
+				_ = sendCmd.Process.Kill()
+			}
+		}
 		sendWaitErr := sendCmd.Wait()
 		recvWaitErr := recvCmd.Wait()
 
 		if copyErr != nil || sendWaitErr != nil || recvWaitErr != nil {
 			errParts := []string{}
-			if copyErr != nil {
+			if recvMsg := strings.TrimSpace(recvStderr.String()); recvMsg != "" {
+				errParts = append(errParts, "receive: "+recvMsg)
+			} else if recvWaitErr != nil {
+				errParts = append(errParts, "receive: "+recvWaitErr.Error())
+			}
+			if sendMsg := strings.TrimSpace(sendStderr.String()); sendMsg != "" {
+				errParts = append(errParts, "send: "+sendMsg)
+			} else if sendWaitErr != nil && recvWaitErr == nil {
+				errParts = append(errParts, "send: "+sendWaitErr.Error())
+			}
+			if len(errParts) == 0 && copyErr != nil {
 				errParts = append(errParts, copyErr.Error())
-			}
-			if sendWaitErr != nil {
-				errParts = append(errParts, "send: "+strings.TrimSpace(sendStderr.String()))
-			}
-			if recvWaitErr != nil {
-				errParts = append(errParts, "receive: "+strings.TrimSpace(recvStderr.String()))
 			}
 			// Destroy unused failed snapshot cleanly
 			destArgs := []string{"destroy"}
