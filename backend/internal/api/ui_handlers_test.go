@@ -1916,7 +1916,7 @@ func TestUI_EnterpriseSmbServiceAndShareLifecycle(t *testing.T) {
 	cfgReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	cfgRR := httptest.NewRecorder()
 	handler.ServeHTTP(cfgRR, cfgReq)
-	if cfgRR.Code != http.StatusOK || !strings.Contains(cfgRR.Body.String(), "Workgroup: BUERO-LAN") || !strings.Contains(cfgRR.Body.String(), "Scanner Auth (NTLMv1)") || !strings.Contains(cfgRR.Body.String(), "Multichannel") || !strings.Contains(cfgRR.Body.String(), "Homes Active") {
+	if cfgRR.Code != http.StatusOK || !strings.Contains(cfgRR.Body.String(), `\\NAS-MAIN · BUERO-LAN`) || !strings.Contains(cfgRR.Body.String(), `name="ntlmv1_auth" value="true" data-bool-for="ntlmv1_auth" checked`) || !strings.Contains(cfgRR.Body.String(), `name="multichannel" value="true" data-bool-for="multichannel" checked`) || !strings.Contains(cfgRR.Body.String(), `name="enable_homes" value="true" data-bool-for="enable_homes" checked`) {
 		t.Fatalf("POST /ui/actions/shares/smb/config failed: status=%d body=%s", cfgRR.Code, cfgRR.Body.String())
 	}
 
@@ -2007,7 +2007,7 @@ func TestUI_EnterpriseSmbServiceAndShareLifecycle(t *testing.T) {
 	nfsCfgReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	nfsCfgRR := httptest.NewRecorder()
 	handler.ServeHTTP(nfsCfgRR, nfsCfgReq)
-	if nfsCfgRR.Code != http.StatusOK || !strings.Contains(nfsCfgRR.Body.String(), "16 Threads") || !strings.Contains(nfsCfgRR.Body.String(), "Bind: 192.168.2.199") {
+	if nfsCfgRR.Code != http.StatusOK || !strings.Contains(nfsCfgRR.Body.String(), "16 threads") || !strings.Contains(nfsCfgRR.Body.String(), "192.168.2.199") {
 		t.Fatalf("POST /ui/actions/shares/nfs/config failed: status=%d", nfsCfgRR.Code)
 	}
 

@@ -37,191 +37,159 @@
     {{if .System.Hostname}}{{$uncHost = .System.Hostname}}{{end}}
   {{end}}
 
-  <!-- 0. Global SMB Service & Windows Network Discovery Settings -->
-  <div class="table-card" style="margin-bottom: 1.25rem;">
-    <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.65rem;">
-      <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-        <span class="toolbar-title">SMB Service &amp; Windows Discovery</span>
-        <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.32); font-size: 0.72rem; padding: 2px 7px;">
-          Workgroup: {{$wg}}
-        </span>
-        <span class="badge font-mono" style="background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); font-size: 0.72rem; padding: 2px 7px;">
-          \\{{$uncHost}}
-        </span>
-        <span class="badge font-mono" style="background: {{if eq $minProto "NT1"}}rgba(245,158,11,0.18){{else}}rgba(16,185,129,0.15){{end}}; color: {{if eq $minProto "NT1"}}#fcd34d{{else}}#6ee7b7{{end}}; border: 1px solid {{if eq $minProto "NT1"}}rgba(245,158,11,0.35){{else}}rgba(16,185,129,0.3){{end}}; font-size: 0.72rem; padding: 2px 7px;">
-          Min: {{$minProto}}
-        </span>
-        {{if $wsdd}}
-        <span class="badge font-mono" style="background: rgba(16,185,129,0.14); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.28); font-size: 0.72rem; padding: 2px 7px;" title="Windows 10/11 Network Explorer Discovery via wsdd2/LLMNR">
-          🖥️ WSDD Active
-        </span>
-        {{else}}
-        <span class="badge font-mono" style="background: rgba(100,116,139,0.2); color: #94a3b8; border: 1px solid rgba(100,116,139,0.35); font-size: 0.72rem; padding: 2px 7px;">
-          WSDD Off
-        </span>
-        {{end}}
-        {{if $ntlmv1}}
-        <span class="badge font-mono" style="background: rgba(14,165,233,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); font-size: 0.72rem; padding: 2px 7px;" title="NTLMv1 authentication permitted for network printers & scanners">
-          🖨️ Scanner Auth (NTLMv1)
-        </span>
-        {{end}}
-        {{if $multichannel}}
-        <span class="badge font-mono" style="background: rgba(168,85,247,0.16); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.34); font-size: 0.72rem; padding: 2px 7px;" title="SMB3 Multichannel active">
-          🔀 Multichannel
-        </span>
-        {{end}}
-        {{if $enableHomes}}
-        <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.34); font-size: 0.72rem; padding: 2px 7px;" title="Per-user [homes] share active">
-          🏠 Homes Active
-        </span>
-        {{end}}
-        {{if .Inotify.MaxUserWatches}}
-        <span class="badge font-mono" style="background: {{if .Inotify.Healthy}}rgba(16,185,129,0.14){{else}}rgba(245,158,11,0.16){{end}}; color: {{if .Inotify.Healthy}}#6ee7b7{{else}}#fcd34d{{end}}; border: 1px solid {{if .Inotify.Healthy}}rgba(16,185,129,0.3){{else}}rgba(245,158,11,0.34){{end}}; font-size: 0.72rem; padding: 2px 7px;" title="Host fs.inotify limits: {{.Inotify.MaxUserWatches}} watches / {{.Inotify.MaxUserInstances}} instances / {{.Inotify.MaxQueuedEvents}} queue">
-          🔔 Inotify: {{.Inotify.MaxUserWatches}} watches
-        </span>
-        {{end}}
-      </div>
-      <div class="toolbar-actions">
-        <button type="button" class="btn btn-secondary btn-sm" @click="smbGlobalOpen = !smbGlobalOpen">
-          <span x-text="smbGlobalOpen ? '▲ Close Service Settings' : '⚙️ Configure Workgroup / Discovery / Scanners'">⚙️ Configure Workgroup / Discovery / Scanners</span>
-        </button>
-      </div>
-    </div>
-
-    <div x-show="smbGlobalOpen" x-cloak style="padding: 1rem 1.15rem; border-top: 1px solid var(--pf-border-color); background: rgba(15, 23, 42, 0.35);">
-      <form hx-post="/ui/actions/shares/smb/config" hx-target="#shares-container" hx-swap="outerHTML"
-            @htmx:after-request="if (event.target === $el) { const res = window.nasTriggerHasError ? window.nasTriggerHasError(event.detail.xhr) : { hasError: false }; if (event.detail.successful && !res.hasError) { smbGlobalOpen = false; } }">
-
-        <!-- Scanner / MFP Quick Helper Strip -->
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.65rem 0.85rem; margin-bottom: 1rem; border-radius: 5px; background: rgba(14, 165, 233, 0.1); border: 1px solid rgba(56, 189, 248, 0.28);">
-          <div style="font-size: 0.77rem; color: #cbd5e1; line-height: 1.4;">
-            <strong style="color: #7dd3fc;">🖨️ Network Printer &amp; Scanner Compatibility (Scan-to-SMB):</strong>
-            Most multifunction printers/scanners (Brother, Kyocera, Canon, HP, Ricoh, Epson) speak SMB2 but authenticate via legacy <code>NTLMv1</code>. Older hardware copiers may additionally require <code>SMB1 / NT1</code>.
-          </div>
-          <button type="button" class="btn btn-secondary btn-sm" @click="applySmbGlobalScannerPreset($el)">
-            🖨️ Load Scanner-Compatible Defaults
-          </button>
-        </div>
-
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.85rem;">
-          <div class="form-group" style="margin-bottom: 0.4rem;">
-            <label>Windows Workgroup</label>
-            <input type="text" name="workgroup" value="{{$wg}}" maxlength="15" placeholder="WORKGROUP" required style="text-transform: uppercase;">
-            <span class="text-dim" style="font-size: 0.69rem;">Match your Windows PCs (default: <code>WORKGROUP</code>).</span>
-          </div>
-
-          <div class="form-group" style="margin-bottom: 0.4rem;">
-            <label>NetBIOS Server Name (Optional)</label>
-            <input type="text" name="netbios_name" value="{{$nb}}" maxlength="15" placeholder="Empty = OS Hostname" style="text-transform: uppercase;">
-            <span class="text-dim" style="font-size: 0.69rem;">Name shown under Windows Network (max 15 chars, A–Z/0–9/-).</span>
-          </div>
-
-          <div class="form-group" style="margin-bottom: 0.4rem;">
-            <label>Server Description (Explorer Comment)</label>
-            <input type="text" name="server_string" value="{{$srvStr}}" maxlength="80" placeholder="%h (Debian NAS)">
-            <span class="text-dim" style="font-size: 0.69rem;"><code>%h</code> expands automatically to the NAS hostname.</span>
-          </div>
-
-          <div class="form-group" style="margin-bottom: 0.4rem;">
-            <label>Minimum SMB Protocol</label>
-            <select name="min_protocol">
-              <option value="SMB2" {{if eq $minProto "SMB2"}}selected{{end}}>SMB2 (Recommended — Win 10/11, macOS &amp; Modern Scanners)</option>
-              <option value="SMB3" {{if eq $minProto "SMB3"}}selected{{end}}>SMB3 Only (Strict Modern Clients Only)</option>
-              <option value="NT1" {{if eq $minProto "NT1"}}selected{{end}}>SMB1 / NT1 (Legacy Hardware Scanners &amp; Old Copiers)</option>
-            </select>
-          </div>
-
-          <div class="form-group" style="margin-bottom: 0.4rem;">
-            <label>SMB Packet Signing</label>
-            <select name="server_signing">
-              <option value="default" {{if eq $signing "default"}}selected{{end}}>Default (Negotiated Automatically)</option>
-              <option value="mandatory" {{if eq $signing "mandatory"}}selected{{end}}>Mandatory (Require Signing — High Security)</option>
-              <option value="disabled" {{if eq $signing "disabled"}}selected{{end}}>Disabled</option>
-            </select>
-          </div>
-
-          <div class="form-group" style="margin-bottom: 0.4rem;">
-            <label>Global SMB3 Encryption</label>
-            <select name="smb_encryption">
-              <option value="default" {{if eq $smbEnc "default"}}selected{{end}}>Default (Per-Share Policy)</option>
-              <option value="desired" {{if eq $smbEnc "desired"}}selected{{end}}>Desired (Encrypt when supported)</option>
-              <option value="required" {{if eq $smbEnc "required"}}selected{{end}}>Required (Force SMB3 Encryption Globally)</option>
-              <option value="off" {{if eq $smbEnc "off"}}selected{{end}}>Off (Disabled)</option>
-            </select>
-          </div>
-        </div>
-
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.6rem; margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px solid rgba(148,163,184,0.15);">
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="enable_wsdd" value="false">
-            <input type="checkbox" name="enable_wsdd" value="true" data-bool-for="enable_wsdd" {{if $wsdd}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Windows 10/11 Explorer Discovery</strong> (<code>wsdd2</code> WSD + LLMNR)</span>
-          </label>
-
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="local_master" value="false">
-            <input type="checkbox" name="local_master" value="true" data-bool-for="local_master" {{if $localMaster}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>NetBIOS Local Master Browser</strong> (<code>nmbd</code> Workgroup announcements)</span>
-          </label>
-
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="ntlmv1_auth" value="false">
-            <input type="checkbox" name="ntlmv1_auth" value="true" data-bool-for="ntlmv1_auth" {{if $ntlmv1}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Allow NTLMv1 Auth</strong> (<code>ntlmv1-permitted</code> for Printers &amp; Scanners)</span>
-          </label>
-
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="apple_extensions" value="false">
-            <input type="checkbox" name="apple_extensions" value="true" data-bool-for="apple_extensions" {{if $appleExt}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Apple SMB2/3 Extensions</strong> (<code>fruit:aapl = yes</code> for Finder &amp; Time Machine)</span>
-          </label>
-
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="multichannel" value="false">
-            <input type="checkbox" name="multichannel" value="true" data-bool-for="multichannel" {{if $multichannel}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>SMB3 Multichannel</strong> (<code>server multi channel support</code> for multi-NIC speed)</span>
-          </label>
-
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="enable_homes" value="false">
-            <input type="checkbox" name="enable_homes" value="true" data-bool-for="enable_homes" {{if $enableHomes}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Enable User Home Shares</strong> (<code>[homes]</code> private folder per user)</span>
-          </label>
-        </div>
-
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.85rem; margin-top: 0.75rem;">
-          <div class="form-group" style="margin-bottom: 0.25rem;">
-            <label>Home Shares Base Path (Optional, when Homes enabled)</label>
-            <input type="text" name="homes_path" value="{{$homesPath}}" placeholder="Empty = Linux /home/%U, or e.g. /mnt/DATA/homes">
-            <span class="text-dim" style="font-size: 0.68rem;">Auto-creates per-user folders under this ZFS path (<code>path/username</code>).</span>
-          </div>
-
-          <div class="form-group" style="margin-bottom: 0.25rem;">
-            <label>Global Auxiliary Parameters (<code>smb.conf [global]</code>)</label>
-            <textarea name="aux_params" rows="2" class="font-mono" placeholder="e.g. smb2 leases = no&#10;deadtime = 10" style="width: 100%; font-size: 0.74rem;">{{$globalAux}}</textarea>
-          </div>
-        </div>
-
-        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.95rem;">
-          <button type="button" class="btn btn-secondary btn-sm" @click="smbGlobalOpen = false">Cancel</button>
-          <button type="submit" class="btn btn-primary btn-sm">Save SMB Service Settings</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- 1. SMB / CIFS Shares Table -->
+  <!-- 1. SMB / CIFS Shares Table (with integrated clean Service Settings drawer) -->
   <div class="table-card" style="margin-bottom: 1.5rem;">
-    <div class="table-toolbar">
+    <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.65rem;">
       <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-        <span class="toolbar-title">SMB / CIFS Shares (Windows, macOS &amp; Network Scanners)</span>
+        <span class="toolbar-title">SMB / CIFS Shares</span>
         <span class="badge font-mono" style="background: rgba(0,139,229,0.18); color: #93c5fd; border: 1px solid rgba(0,139,229,0.3); font-size: 0.72rem; padding: 1px 6px;">
           {{len .SmbShares}} Configured
         </span>
+        <span class="text-dim font-mono" style="font-size: 0.74rem;">\\{{$uncHost}} · {{$wg}}</span>
+        {{if eq $minProto "NT1"}}
+        <span class="badge font-mono" style="background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.32); font-size: 0.68rem; padding: 1px 6px;" title="Legacy SMB1/NT1 enabled">SMB1 Active</span>
+        {{end}}
       </div>
-      <div class="toolbar-actions">
+      <div class="toolbar-actions" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" @click="smbGlobalOpen = !smbGlobalOpen">
+          <span x-text="smbGlobalOpen ? '▲ Close Settings' : '⚙️ Service Settings'">⚙️ Service Settings</span>
+        </button>
         <button type="button" class="btn btn-primary btn-sm" @click.stop="openCreateShare('', '', 'smb')">+ Add SMB Share</button>
       </div>
+    </div>
+
+    <div x-show="smbGlobalOpen" x-cloak style="padding: 1rem 1.15rem; border-top: 1px solid var(--pf-border-color); border-bottom: 1px solid var(--pf-border-color); background: rgba(15, 23, 42, 0.35);">
+      <form hx-post="/ui/actions/shares/smb/config" hx-target="#shares-container" hx-swap="outerHTML"
+            @htmx:after-request="if (event.target === $el) { const res = window.nasTriggerHasError ? window.nasTriggerHasError(event.detail.xhr) : { hasError: false }; if (event.detail.successful && !res.hasError) { smbGlobalOpen = false; } }">
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem;">
+          <div class="form-group" style="margin-bottom: 0.3rem;">
+            <label>Windows Workgroup</label>
+            <input type="text" name="workgroup" value="{{$wg}}" maxlength="15" placeholder="WORKGROUP" required style="text-transform: uppercase;">
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.3rem;">
+            <label>NetBIOS Server Name (Optional)</label>
+            <input type="text" name="netbios_name" value="{{$nb}}" maxlength="15" placeholder="Empty = OS Hostname" style="text-transform: uppercase;">
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.3rem;">
+            <label>Server Description</label>
+            <input type="text" name="server_string" value="{{$srvStr}}" maxlength="80" placeholder="%h (Debian NAS)">
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0.3rem;">
+            <label>Minimum SMB Protocol</label>
+            <select name="min_protocol">
+              <option value="SMB2" {{if eq $minProto "SMB2"}}selected{{end}}>SMB2 (Recommended Default)</option>
+              <option value="SMB3" {{if eq $minProto "SMB3"}}selected{{end}}>SMB3 Only (Strict Modern)</option>
+              <option value="NT1" {{if eq $minProto "NT1"}}selected{{end}}>SMB1 / NT1 (Legacy Scanners)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 1.25rem; flex-wrap: wrap; margin-top: 0.65rem;">
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
+            <input type="hidden" name="enable_wsdd" value="false">
+            <input type="checkbox" name="enable_wsdd" value="true" data-bool-for="enable_wsdd" {{if $wsdd}}checked{{end}} style="width: auto; margin: 0;">
+            <span><strong>Windows Explorer Discovery</strong> (<code>wsdd2</code>)</span>
+          </label>
+        </div>
+
+        <details style="margin-top: 0.85rem; border: 1px solid rgba(148,163,184,0.18); border-radius: 5px; padding: 0.55rem 0.85rem; background: rgba(15, 23, 42, 0.28);">
+          <summary style="cursor: pointer; font-size: 0.79rem; font-weight: 600; color: #cbd5e1; user-select: none;">
+            Advanced SMB Service Options (Scanners, Multichannel, Homes, Encryption &amp; Aux)
+          </summary>
+
+          <div style="margin-top: 0.85rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.55rem 0.75rem; margin-bottom: 0.85rem; border-radius: 5px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(56, 189, 248, 0.22);">
+              <div style="font-size: 0.75rem; color: #cbd5e1;">
+                <strong style="color: #7dd3fc;">Network Printer / Scanner Compatibility:</strong>
+                Enable <code>NTLMv1</code> if a multifunction printer/scanner fails SMB2 login.
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" @click="applySmbGlobalScannerPreset($el)">
+                Load Scanner Defaults
+              </button>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.85rem;">
+              <div class="form-group" style="margin-bottom: 0.3rem;">
+                <label>SMB Packet Signing</label>
+                <select name="server_signing">
+                  <option value="default" {{if eq $signing "default"}}selected{{end}}>Default (Negotiated Automatically)</option>
+                  <option value="mandatory" {{if eq $signing "mandatory"}}selected{{end}}>Mandatory (High Security)</option>
+                  <option value="disabled" {{if eq $signing "disabled"}}selected{{end}}>Disabled</option>
+                </select>
+              </div>
+
+              <div class="form-group" style="margin-bottom: 0.3rem;">
+                <label>Global SMB3 Encryption</label>
+                <select name="smb_encryption">
+                  <option value="default" {{if eq $smbEnc "default"}}selected{{end}}>Default (Per-Share Policy)</option>
+                  <option value="desired" {{if eq $smbEnc "desired"}}selected{{end}}>Desired (Encrypt when supported)</option>
+                  <option value="required" {{if eq $smbEnc "required"}}selected{{end}}>Required (Force Globally)</option>
+                  <option value="off" {{if eq $smbEnc "off"}}selected{{end}}>Off (Disabled)</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 0.55rem; margin-top: 0.75rem; padding-top: 0.65rem; border-top: 1px solid rgba(148,163,184,0.14);">
+              <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+                <input type="hidden" name="local_master" value="false">
+                <input type="checkbox" name="local_master" value="true" data-bool-for="local_master" {{if $localMaster}}checked{{end}} style="width: auto; margin: 0;">
+                <span>NetBIOS Local Master Browser (<code>nmbd</code>)</span>
+              </label>
+
+              <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+                <input type="hidden" name="ntlmv1_auth" value="false">
+                <input type="checkbox" name="ntlmv1_auth" value="true" data-bool-for="ntlmv1_auth" {{if $ntlmv1}}checked{{end}} style="width: auto; margin: 0;">
+                <span>Allow NTLMv1 Auth (Printers &amp; Scanners)</span>
+              </label>
+
+              <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+                <input type="hidden" name="apple_extensions" value="false">
+                <input type="checkbox" name="apple_extensions" value="true" data-bool-for="apple_extensions" {{if $appleExt}}checked{{end}} style="width: auto; margin: 0;">
+                <span>Apple SMB2/3 Extensions (<code>fruit:aapl</code>)</span>
+              </label>
+
+              <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+                <input type="hidden" name="multichannel" value="false">
+                <input type="checkbox" name="multichannel" value="true" data-bool-for="multichannel" {{if $multichannel}}checked{{end}} style="width: auto; margin: 0;">
+                <span>SMB3 Multichannel (Multi-NIC)</span>
+              </label>
+
+              <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+                <input type="hidden" name="enable_homes" value="false">
+                <input type="checkbox" name="enable_homes" value="true" data-bool-for="enable_homes" {{if $enableHomes}}checked{{end}} style="width: auto; margin: 0;">
+                <span>User Home Shares (<code>[homes]</code>)</span>
+              </label>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.85rem; margin-top: 0.75rem;">
+              <div class="form-group" style="margin-bottom: 0.25rem;">
+                <label>Home Shares Base Path (Optional)</label>
+                <input type="text" name="homes_path" value="{{$homesPath}}" placeholder="Empty = /home/%U, or e.g. /mnt/DATA/homes">
+              </div>
+
+              <div class="form-group" style="margin-bottom: 0.25rem;">
+                <label>Global Auxiliary Parameters (<code>smb.conf [global]</code>)</label>
+                <textarea name="aux_params" rows="2" class="font-mono" placeholder="e.g. deadtime = 10" style="width: 100%; font-size: 0.74rem;">{{$globalAux}}</textarea>
+              </div>
+            </div>
+
+            {{if .Inotify.MaxUserWatches}}
+            <div class="text-dim font-mono" style="margin-top: 0.65rem; font-size: 0.71rem;">
+              Host Kernel Inotify: {{.Inotify.MaxUserWatches}} watches · {{.Inotify.MaxUserInstances}} instances · {{.Inotify.MaxQueuedEvents}} queue
+            </div>
+            {{end}}
+          </div>
+        </details>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.85rem;">
+          <button type="button" class="btn btn-secondary btn-sm" @click="smbGlobalOpen = false">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save SMB Settings</button>
+        </div>
+      </form>
     </div>
     <div class="table-responsive">
     <table class="pf-table">
@@ -410,35 +378,26 @@
     {{$nfsBind = .NfsGlobal.BindIP}}
   {{end}}
 
-  <div class="table-card" style="margin-bottom: 1.25rem;">
+  <div class="table-card">
     <div class="table-toolbar" style="flex-wrap: wrap; gap: 0.65rem;">
-      <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-        <span class="toolbar-title">NFS Service Settings (Kernel Server)</span>
-        <span class="badge font-mono" style="background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.32); font-size: 0.72rem; padding: 2px 7px;">
-          {{if $nfsV4}}NFSv4{{if $nfsV42}}.2{{else if $nfsV41}}.1{{end}}{{end}}{{if and $nfsV3 $nfsV4}} + {{end}}{{if $nfsV3}}NFSv3{{end}}
+      <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+        <span class="toolbar-title">NFS Exports</span>
+        <span class="badge font-mono" style="background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.3); font-size: 0.72rem; padding: 1px 6px;">
+          {{len .NfsExports}} Configured
         </span>
-        <span class="badge font-mono" style="background: rgba(148,163,184,0.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28); font-size: 0.72rem; padding: 2px 7px;">
-          {{$nfsThreads}} Threads
+        <span class="text-dim font-mono" style="font-size: 0.74rem;">
+          {{if $nfsV4}}NFSv4{{if $nfsV42}}.2{{else if $nfsV41}}.1{{end}}{{end}}{{if and $nfsV3 $nfsV4}} + {{end}}{{if $nfsV3}}NFSv3{{end}} · {{$nfsThreads}} threads{{if $nfsBind}} · {{$nfsBind}}{{end}}
         </span>
-        {{if $nfsGids}}
-        <span class="badge font-mono" style="background: rgba(16,185,129,0.14); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.28); font-size: 0.72rem; padding: 2px 7px;">
-          &gt;16 Groups (manage-gids)
-        </span>
-        {{end}}
-        {{if $nfsBind}}
-        <span class="badge font-mono" style="background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.32); font-size: 0.72rem; padding: 2px 7px;">
-          Bind: {{$nfsBind}}
-        </span>
-        {{end}}
       </div>
-      <div class="toolbar-actions">
+      <div class="toolbar-actions" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
         <button type="button" class="btn btn-secondary btn-sm" @click="nfsGlobalOpen = !nfsGlobalOpen">
-          <span x-text="nfsGlobalOpen ? '▲ Close NFS Settings' : '⚙️ Configure NFSv3/v4 &amp; Threads'">⚙️ Configure NFSv3/v4 &amp; Threads</span>
+          <span x-text="nfsGlobalOpen ? '▲ Close Settings' : '⚙️ Service Settings'">⚙️ Service Settings</span>
         </button>
+        <button type="button" class="btn btn-secondary btn-sm" @click.stop="openCreateShare('', '', 'nfs')">+ Add NFS Export</button>
       </div>
     </div>
 
-    <div x-show="nfsGlobalOpen" x-cloak style="padding: 1rem 1.15rem; border-top: 1px solid var(--pf-border-color); background: rgba(15, 23, 42, 0.35);">
+    <div x-show="nfsGlobalOpen" x-cloak style="padding: 1rem 1.15rem; border-top: 1px solid var(--pf-border-color); border-bottom: 1px solid var(--pf-border-color); background: rgba(15, 23, 42, 0.35);">
       <form hx-post="/ui/actions/shares/nfs/config" hx-target="#shares-container" hx-swap="outerHTML"
             @htmx:after-request="if (event.target === $el) { const res = window.nasTriggerHasError ? window.nasTriggerHasError(event.detail.xhr) : { hasError: false }; if (event.detail.successful && !res.hasError) { nfsGlobalOpen = false; } }">
 
@@ -456,63 +415,55 @@
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.6rem; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgba(148,163,184,0.15);">
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="enable_v4" value="false">
-            <input type="checkbox" name="enable_v4" value="true" {{if $nfsV4}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Enable NFSv4</strong> (Standard)</span>
-          </label>
+        <details style="margin-top: 0.75rem; border: 1px solid rgba(148,163,184,0.18); border-radius: 5px; padding: 0.55rem 0.85rem; background: rgba(15, 23, 42, 0.28);">
+          <summary style="cursor: pointer; font-size: 0.79rem; font-weight: 600; color: #cbd5e1; user-select: none;">
+            Advanced NFS Protocol Options (v3/v4.1/v4.2, manage-gids &amp; UDP)
+          </summary>
 
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="enable_v41" value="false">
-            <input type="checkbox" name="enable_v41" value="true" {{if $nfsV41}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>NFSv4.1 Sessions</strong></span>
-          </label>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.55rem; margin-top: 0.75rem;">
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="hidden" name="enable_v4" value="false">
+              <input type="checkbox" name="enable_v4" value="true" {{if $nfsV4}}checked{{end}} style="width: auto; margin: 0;">
+              <span>Enable NFSv4 (Standard)</span>
+            </label>
 
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="enable_v42" value="false">
-            <input type="checkbox" name="enable_v42" value="true" {{if $nfsV42}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>NFSv4.2</strong> (Server-side copy / sparse)</span>
-          </label>
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="hidden" name="enable_v41" value="false">
+              <input type="checkbox" name="enable_v41" value="true" {{if $nfsV41}}checked{{end}} style="width: auto; margin: 0;">
+              <span>NFSv4.1 Sessions</span>
+            </label>
 
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="enable_v3" value="false">
-            <input type="checkbox" name="enable_v3" value="true" {{if $nfsV3}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Enable NFSv3</strong> (Legacy / ESXi)</span>
-          </label>
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="hidden" name="enable_v42" value="false">
+              <input type="checkbox" name="enable_v42" value="true" {{if $nfsV42}}checked{{end}} style="width: auto; margin: 0;">
+              <span>NFSv4.2 (Server-side copy / sparse)</span>
+            </label>
 
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="manage_gids" value="false">
-            <input type="checkbox" name="manage_gids" value="true" {{if $nfsGids}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Support &gt;16 Groups</strong> (<code>manage-gids</code>)</span>
-          </label>
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="hidden" name="enable_v3" value="false">
+              <input type="checkbox" name="enable_v3" value="true" {{if $nfsV3}}checked{{end}} style="width: auto; margin: 0;">
+              <span>Enable NFSv3 (Legacy / ESXi)</span>
+            </label>
 
-          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.79rem;">
-            <input type="hidden" name="udp_enabled" value="false">
-            <input type="checkbox" name="udp_enabled" value="true" {{if $nfsUdp}}checked{{end}} style="width: auto; margin: 0;">
-            <span><strong>Enable UDP</strong> (Legacy NFSv3 only)</span>
-          </label>
-        </div>
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="hidden" name="manage_gids" value="false">
+              <input type="checkbox" name="manage_gids" value="true" {{if $nfsGids}}checked{{end}} style="width: auto; margin: 0;">
+              <span>Support &gt;16 Groups (<code>manage-gids</code>)</span>
+            </label>
 
-        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.95rem;">
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.78rem;">
+              <input type="hidden" name="udp_enabled" value="false">
+              <input type="checkbox" name="udp_enabled" value="true" {{if $nfsUdp}}checked{{end}} style="width: auto; margin: 0;">
+              <span>Enable UDP (Legacy NFSv3 only)</span>
+            </label>
+          </div>
+        </details>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.85rem;">
           <button type="button" class="btn btn-secondary btn-sm" @click="nfsGlobalOpen = false">Cancel</button>
-          <button type="submit" class="btn btn-primary btn-sm">Save NFS Service Settings</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save NFS Settings</button>
         </div>
       </form>
-    </div>
-  </div>
-
-  <div class="table-card">
-    <div class="table-toolbar">
-      <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-        <span class="toolbar-title">NFS Exports (Linux, Proxmox &amp; Kubernetes)</span>
-        <span class="badge font-mono" style="background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.3); font-size: 0.72rem; padding: 1px 6px;">
-          {{len .NfsExports}} Configured
-        </span>
-      </div>
-      <div class="toolbar-actions">
-        <button type="button" class="btn btn-secondary btn-sm" @click.stop="openCreateShare('', '', 'nfs')">+ Add NFS Export</button>
-      </div>
     </div>
     <div class="table-responsive">
     <table class="pf-table">
