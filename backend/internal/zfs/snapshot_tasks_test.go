@@ -505,6 +505,35 @@ func TestBuildReplicationSnapTag_UniquePerTaskAtSameSecond(t *testing.T) {
 	}
 }
 
+func TestReplicationBusyRecoveryHelpers(t *testing.T) {
+	if !isReplicationBusyError("receive: cannot receive incremental stream: dataset is busy") {
+		t.Fatal("expected dataset is busy to be detected as busy error")
+	}
+	if isReplicationBusyError("receive: cannot receive incremental stream: destination has been modified") {
+		t.Fatal("unrelated ZFS error must not be classified as busy")
+	}
+
+	srcMPs := map[string]bool{
+		"/mnt/SSD-MIRROR":               true,
+		"/mnt/SSD-MIRROR/paperless-ngx": true,
+	}
+	mounts := []zfsMountEntry{
+		{name: "DATA/replica/SSD-MIRROR/paperless-ngx", mountpoint: "/mnt/SSD-MIRROR/paperless-ngx", mounted: true},
+		{name: "DATA/replica/SSD-MIRROR/mail-archiver", mountpoint: "/mnt/DATA/replica/SSD-MIRROR/mail-archiver", mounted: true},
+		{name: "DATA/replica/SSD-MIRROR", mountpoint: "/mnt/DATA/replica/SSD-MIRROR", mounted: true},
+	}
+	safe := filterNonCollidingTargetMounts(mounts, srcMPs)
+	if len(safe) != 2 {
+		t.Fatalf("expected colliding source mountpoint to be filtered out, got %+v", safe)
+	}
+	for _, entry := range safe {
+		if entry.mountpoint == "/mnt/SSD-MIRROR/paperless-ngx" {
+			t.Fatalf("CRITICAL: live source mountpoint %q must never be included in target unmount list", entry.mountpoint)
+		}
+	}
+}
+
+
 
 
 

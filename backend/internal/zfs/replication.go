@@ -463,21 +463,100 @@ func ensureLocalTargetParent(targetDataset string) error {
 	return nil
 }
 
-func ensureLocalTargetMounted(sourceDataset, targetDataset string, recursive bool) {
-	srcMP := ""
-	if out, err := runCommandOutput(fastZfsTimeout, "zfs", "get", "-H", "-o", "value", "mountpoint", sourceDataset); err == nil {
-		srcMP = strings.TrimSpace(string(out))
+func isReplicationBusyError(errStr string) bool {
+	lower := strings.ToLower(errStr)
+	return strings.Contains(lower, "target is busy") ||
+		strings.Contains(lower, "dataset is busy") ||
+		strings.Contains(lower, "pool or dataset is busy") ||
+		strings.Contains(lower, "cannot unmount")
+}
+
+func collectSourceMountpoints(sourceDataset string, recursive bool) map[string]bool {
+	srcMPs := make(map[string]bool)
+	args := []string{"list", "-H"}
+	if recursive {
+		args = append(args, "-r")
 	}
-	if out, err := runCommandOutput(fastZfsTimeout, "zfs", "get", "-H", "-o", "value", "mountpoint", targetDataset); err == nil {
-		tgtMP := strings.TrimSpace(string(out))
-		if srcMP != "" && srcMP != "none" && srcMP != "legacy" && tgtMP == srcMP {
-			if recursive {
-				_, _ = runCommand(defaultZfsTimeout, "zfs", "inherit", "-r", "mountpoint", targetDataset)
-			} else {
-				_, _ = runCommand(defaultZfsTimeout, "zfs", "inherit", "mountpoint", targetDataset)
-			}
+	args = append(args, "-t", "filesystem", "-o", "mountpoint", sourceDataset)
+	out, err := runCommandOutput(fastZfsTimeout, "zfs", args...)
+	if err != nil {
+		return srcMPs
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		mp := strings.TrimSpace(line)
+		if mp != "" && mp != "none" && mp != "legacy" && mp != "-" {
+			srcMPs[mp] = true
 		}
 	}
+	return srcMPs
+}
+
+// sanitizeLocalTargetMountpoints repairs any existing local target dataset (root or child) whose
+// mountpoint still collides with a live source dataset mountpoint (e.g. from older replications).
+func sanitizeLocalTargetMountpoints(sourceDataset, targetDataset string, recursive bool) map[string]bool {
+	srcMPs := collectSourceMountpoints(sourceDataset, recursive)
+	if len(srcMPs) == 0 {
+		return srcMPs
+	}
+	args := []string{"list", "-H"}
+	if recursive {
+		args = append(args, "-r")
+	}
+	args = append(args, "-t", "filesystem", "-o", "name,mountpoint", targetDataset)
+	out, err := runCommandOutput(fastZfsTimeout, "zfs", args...)
+	if err != nil {
+		return srcMPs
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		dsName, mp := strings.TrimSpace(fields[0]), strings.TrimSpace(fields[1])
+		if dsName != "" && srcMPs[mp] {
+			_, _ = runCommand(defaultZfsTimeout, "zfs", "inherit", "mountpoint", dsName)
+		}
+	}
+	return srcMPs
+}
+
+func filterNonCollidingTargetMounts(mounts []zfsMountEntry, srcMPs map[string]bool) []zfsMountEntry {
+	var safe []zfsMountEntry
+	for _, entry := range mounts {
+		if entry.mountpoint != "" && srcMPs[entry.mountpoint] {
+			continue
+		}
+		safe = append(safe, entry)
+	}
+	return safe
+}
+
+func releaseLocalReplicationTargetMounts(targetDataset string, srcMPs map[string]bool, forceKill bool) bool {
+	mounts := filterNonCollidingTargetMounts(collectTargetMounts(targetDataset), srcMPs)
+	if len(mounts) == 0 {
+		return false
+	}
+	nfsUnexported := false
+	fuserPath, _ := exec.LookPath("fuser")
+	releaseMountsWithOps(mounts, forceKill, mountReleaseOps{
+		run:         runCommand,
+		isMounted:   isPathMounted,
+		termHolders: terminateMountHolders,
+		fuserPath:   fuserPath,
+		closeSamba:  closeSambaSharesForMountpoints,
+		unexportNFS: func(run func(time.Duration, string, ...string) ([]byte, error), m []zfsMountEntry) bool {
+			if unexportNFSForMounts(run, m) {
+				nfsUnexported = true
+				return true
+			}
+			return false
+		},
+	})
+	return nfsUnexported
+}
+
+func ensureLocalTargetMounted(sourceDataset, targetDataset string, recursive bool) {
+	srcMPs := sanitizeLocalTargetMountpoints(sourceDataset, targetDataset, recursive)
 
 	listArgs := []string{"list", "-H"}
 	if recursive {
@@ -494,11 +573,92 @@ func ensureLocalTargetMounted(sourceDataset, targetDataset string, recursive boo
 			continue
 		}
 		dsName, mounted, canmount, mp := strings.TrimSpace(fields[0]), strings.TrimSpace(fields[1]), strings.TrimSpace(fields[2]), strings.TrimSpace(fields[3])
-		if dsName == "" || mounted == "yes" || canmount == "off" || mp == "none" || mp == "legacy" || (srcMP != "" && mp == srcMP) {
+		if dsName == "" || mounted == "yes" || canmount == "off" || mp == "none" || mp == "legacy" || srcMPs[mp] {
 			continue
 		}
 		_, _ = runCommand(defaultZfsTimeout, "zfs", "mount", dsName)
 	}
+}
+
+func runReplicationStream(taskSnap ReplicationTask, baseSnap, newSnap string, onBytes func(uint64)) (uint64, string, error) {
+	sendArgs := buildZfsSendArgs(taskSnap, baseSnap, newSnap)
+	sendCmd := exec.Command("zfs", sendArgs...)
+
+	recvArgs := buildZfsReceiveArgs(taskSnap)
+	var recvCmd *exec.Cmd
+	if taskSnap.Transport == "LOCAL" {
+		recvCmd = exec.Command("zfs", recvArgs...)
+	} else {
+		keyPath := taskSnap.SSHKeyPath
+		if keyPath == "" {
+			keyPath = defaultReplicationSSHKey
+		}
+		sshArgs := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-p", fmt.Sprintf("%d", taskSnap.SSHPort)}
+		if _, stErr := os.Stat(keyPath); stErr == nil {
+			sshArgs = append(sshArgs, "-i", keyPath)
+		}
+		sshArgs = append(sshArgs, fmt.Sprintf("%s@%s", taskSnap.SSHUser, taskSnap.SSHHost), "zfs")
+		sshArgs = append(sshArgs, recvArgs...)
+		recvCmd = exec.Command("ssh", sshArgs...)
+	}
+
+	sendStdout, err := sendCmd.StdoutPipe()
+	if err != nil {
+		return 0, "Failed opening zfs send pipe: " + err.Error(), err
+	}
+	var sendStderr strings.Builder
+	sendCmd.Stderr = &sendStderr
+
+	recvStdin, err := recvCmd.StdinPipe()
+	if err != nil {
+		return 0, "Failed opening zfs receive stdin: " + err.Error(), err
+	}
+	var recvStderr strings.Builder
+	recvCmd.Stderr = &recvStderr
+
+	if err := sendCmd.Start(); err != nil {
+		return 0, "Failed starting zfs send: " + err.Error(), err
+	}
+	if err := recvCmd.Start(); err != nil {
+		_ = sendCmd.Process.Kill()
+		_ = sendCmd.Wait()
+		return 0, "Failed starting zfs receive target: " + err.Error(), err
+	}
+
+	counter := &byteCountWriter{onUpdate: onBytes}
+	_, copyErr := io.Copy(io.MultiWriter(recvStdin, counter), sendStdout)
+	_ = recvStdin.Close()
+	if copyErr != nil {
+		// If zfs receive exited early (e.g. broken pipe), close the read end of zfs send's
+		// stdout pipe and terminate zfs send so it cannot deadlock forever writing into a
+		// full kernel pipe buffer while sendCmd.Wait() waits for it to exit.
+		_ = sendStdout.Close()
+		if sendCmd.Process != nil {
+			_ = sendCmd.Process.Kill()
+		}
+	}
+	sendWaitErr := sendCmd.Wait()
+	recvWaitErr := recvCmd.Wait()
+
+	if copyErr != nil || sendWaitErr != nil || recvWaitErr != nil {
+		errParts := []string{}
+		if recvMsg := strings.TrimSpace(recvStderr.String()); recvMsg != "" {
+			errParts = append(errParts, "receive: "+recvMsg)
+		} else if recvWaitErr != nil {
+			errParts = append(errParts, "receive: "+recvWaitErr.Error())
+		}
+		if sendMsg := strings.TrimSpace(sendStderr.String()); sendMsg != "" {
+			errParts = append(errParts, "send: "+sendMsg)
+		} else if sendWaitErr != nil && recvWaitErr == nil {
+			errParts = append(errParts, "send: "+sendWaitErr.Error())
+		}
+		if len(errParts) == 0 && copyErr != nil {
+			errParts = append(errParts, copyErr.Error())
+		}
+		errJoined := strings.Join(errParts, " | ")
+		return counter.bytes, errJoined, fmt.Errorf("%s", errJoined)
+	}
+	return counter.bytes, "", nil
 }
 
 func (m *Manager) RunReplicationTask(id string) error {
@@ -608,93 +768,45 @@ func (m *Manager) RunReplicationTask(id string) error {
 			}
 		}
 
-		sendArgs := buildZfsSendArgs(taskSnap, baseSnap, newSnap)
-		sendCmd := exec.Command("zfs", sendArgs...)
-
-		recvArgs := buildZfsReceiveArgs(taskSnap)
-		var recvCmd *exec.Cmd
+		var srcMPs map[string]bool
 		if taskSnap.Transport == "LOCAL" {
-			recvCmd = exec.Command("zfs", recvArgs...)
-		} else {
-			keyPath := taskSnap.SSHKeyPath
-			if keyPath == "" {
-				keyPath = defaultReplicationSSHKey
+			srcMPs = sanitizeLocalTargetMountpoints(taskSnap.SourceDataset, taskSnap.TargetDataset, taskSnap.Recursive)
+		}
+
+		onBytes := func(b uint64) {
+			m.replMu.Lock()
+			if cur, ok := m.replTasks[taskSnap.ID]; ok && cur.State == "RUNNING" {
+				cur.LastBytes = b
+				cur.LastMessage = fmt.Sprintf("Replicating: %.1f MiB sent...", float64(b)/(1024*1024))
 			}
-			sshArgs := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-p", fmt.Sprintf("%d", taskSnap.SSHPort)}
-			if _, stErr := os.Stat(keyPath); stErr == nil {
-				sshArgs = append(sshArgs, "-i", keyPath)
+			m.replMu.Unlock()
+		}
+
+		sentBytes, errMsg, streamErr := runReplicationStream(taskSnap, baseSnap, newSnap, onBytes)
+		nfsUnexported := false
+		if streamErr != nil && taskSnap.Transport == "LOCAL" && isReplicationBusyError(errMsg) {
+			// Attempt 1: gracefully unmount target replica datasets deepest-first (excluding any source mountpoints).
+			if releaseLocalReplicationTargetMounts(taskSnap.TargetDataset, srcMPs, false) {
+				nfsUnexported = true
 			}
-			sshArgs = append(sshArgs, fmt.Sprintf("%s@%s", taskSnap.SSHUser, taskSnap.SSHHost), "zfs")
-			sshArgs = append(sshArgs, recvArgs...)
-			recvCmd = exec.Command("ssh", sshArgs...)
-		}
-
-		sendStdout, err := sendCmd.StdoutPipe()
-		if err != nil {
-			finishErr("Failed opening zfs send pipe: " + err.Error())
-			return
-		}
-		var sendStderr strings.Builder
-		sendCmd.Stderr = &sendStderr
-
-		recvStdin, err := recvCmd.StdinPipe()
-		if err != nil {
-			finishErr("Failed opening zfs receive stdin: " + err.Error())
-			return
-		}
-		var recvStderr strings.Builder
-		recvCmd.Stderr = &recvStderr
-
-		if err := sendCmd.Start(); err != nil {
-			finishErr("Failed starting zfs send: " + err.Error())
-			return
-		}
-		if err := recvCmd.Start(); err != nil {
-			_ = sendCmd.Process.Kill()
-			_ = sendCmd.Wait()
-			finishErr("Failed starting zfs receive target: " + err.Error())
-			return
-		}
-
-		counter := &byteCountWriter{
-			onUpdate: func(b uint64) {
-				m.replMu.Lock()
-				if cur, ok := m.replTasks[taskSnap.ID]; ok && cur.State == "RUNNING" {
-					cur.LastBytes = b
-					cur.LastMessage = fmt.Sprintf("Replicating: %.1f MiB sent...", float64(b)/(1024*1024))
+			sentBytes, errMsg, streamErr = runReplicationStream(taskSnap, baseSnap, newSnap, onBytes)
+			if streamErr != nil && isReplicationBusyError(errMsg) {
+				// Attempt 2: release busy SMB/NFS handles strictly on the replica target mountpoints and retry once.
+				if releaseLocalReplicationTargetMounts(taskSnap.TargetDataset, srcMPs, true) {
+					nfsUnexported = true
 				}
-				m.replMu.Unlock()
-			},
-		}
-		_, copyErr := io.Copy(io.MultiWriter(recvStdin, counter), sendStdout)
-		_ = recvStdin.Close()
-		if copyErr != nil {
-			// If zfs receive exited early (e.g. broken pipe), close the read end of zfs send's
-			// stdout pipe and terminate zfs send so it cannot deadlock forever writing into a
-			// full kernel pipe buffer while sendCmd.Wait() waits for it to exit.
-			_ = sendStdout.Close()
-			if sendCmd.Process != nil {
-				_ = sendCmd.Process.Kill()
+				sentBytes, errMsg, streamErr = runReplicationStream(taskSnap, baseSnap, newSnap, onBytes)
 			}
 		}
-		sendWaitErr := sendCmd.Wait()
-		recvWaitErr := recvCmd.Wait()
 
-		if copyErr != nil || sendWaitErr != nil || recvWaitErr != nil {
-			errParts := []string{}
-			if recvMsg := strings.TrimSpace(recvStderr.String()); recvMsg != "" {
-				errParts = append(errParts, "receive: "+recvMsg)
-			} else if recvWaitErr != nil {
-				errParts = append(errParts, "receive: "+recvWaitErr.Error())
+		if taskSnap.Transport == "LOCAL" {
+			ensureLocalTargetMounted(taskSnap.SourceDataset, taskSnap.TargetDataset, taskSnap.Recursive)
+			if nfsUnexported {
+				_, _ = runCommand(defaultZfsTimeout, "exportfs", "-ra")
 			}
-			if sendMsg := strings.TrimSpace(sendStderr.String()); sendMsg != "" {
-				errParts = append(errParts, "send: "+sendMsg)
-			} else if sendWaitErr != nil && recvWaitErr == nil {
-				errParts = append(errParts, "send: "+sendWaitErr.Error())
-			}
-			if len(errParts) == 0 && copyErr != nil {
-				errParts = append(errParts, copyErr.Error())
-			}
+		}
+
+		if streamErr != nil {
 			// Destroy unused failed snapshot cleanly
 			destArgs := []string{"destroy"}
 			if taskSnap.Recursive {
@@ -702,16 +814,11 @@ func (m *Manager) RunReplicationTask(id string) error {
 			}
 			destArgs = append(destArgs, newSnap)
 			_, _ = runCommand(defaultZfsTimeout, "zfs", destArgs...)
-			errJoined := strings.Join(errParts, " | ")
-			if strings.Contains(errJoined, "target is busy") || strings.Contains(errJoined, "dataset is busy") || strings.Contains(errJoined, "cannot unmount") {
-				errJoined += " — Target dataset is in use/mounted; close open shares/shells or replicate to a new child dataset (e.g. pool/replica/name)"
+			if isReplicationBusyError(errMsg) {
+				errMsg += " — Target dataset is in use/mounted; close open shares/shells or replicate to a new child dataset (e.g. pool/replica/name)"
 			}
-			finishErr("Replication failed: " + errJoined)
+			finishErr("Replication failed: " + errMsg)
 			return
-		}
-
-		if taskSnap.Transport == "LOCAL" {
-			ensureLocalTargetMounted(taskSnap.SourceDataset, taskSnap.TargetDataset, taskSnap.Recursive)
 		}
 
 		// Clean up the previous base snapshot locally if this was incremental (avoid unbounded accumulation while keeping latest anchor)
@@ -728,13 +835,13 @@ func (m *Manager) RunReplicationTask(id string) error {
 		if baseSnap != "" {
 			modeLabel = "Incremental"
 		}
-		totalMiB := float64(counter.bytes) / (1024 * 1024)
+		totalMiB := float64(sentBytes) / (1024 * 1024)
 		m.replMu.Lock()
 		if cur, ok := m.replTasks[taskSnap.ID]; ok {
 			cur.State = "COMPLETED"
 			cur.LastRun = time.Now()
 			cur.LastSnapshot = newSnap
-			cur.LastBytes = counter.bytes
+			cur.LastBytes = sentBytes
 			cur.LastMessage = fmt.Sprintf("%s replication OK: %.1f MiB -> %s (%s)", modeLabel, totalMiB, cur.TargetDataset, snapTag)
 			m.saveReplicationTasksConfigLocked()
 			if cb != nil {
