@@ -157,6 +157,11 @@
                   {{if $j.DryRun}}
                     <span style="display: inline-block; padding: 0.1rem 0.35rem; font-size: 0.65rem; background: rgba(167, 139, 250, 0.2); color: #a78bfa; border-radius: 2px; margin-left: 0.25rem;">DRY</span>
                   {{end}}
+                  {{if $j.Exclude}}
+                    <span style="display: inline-block; padding: 0.1rem 0.35rem; font-size: 0.65rem; background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.32); border-radius: 2px; margin-left: 0.25rem;" title="Excluded patterns: {{$j.GetExcludeText}}">
+                      {{len $j.Exclude}} EXCL
+                    </span>
+                  {{end}}
                 </td>
                 <td style="padding: 0.75rem 1rem; color: #d0d0d0; font-size: 0.78rem;">
                   {{$j.GetFrequency}}
@@ -251,9 +256,10 @@
                               data-fnenc="{{$j.FilenameEncryption}}"
                               data-schedule="{{$j.Schedule}}"
                               data-bandwidth="{{$j.BandwidthLimit}}"
+                              data-exclude="{{$j.GetExcludeText}}"
                               data-enabled="{{$j.Enabled}}"
                               data-freq="{{$j.FrequencyText}}"
-                              @click.stop="openCloudMenuId = ''; openEditCloudSync($el.dataset.id, $el.dataset.name, $el.dataset.description, $el.dataset.source, $el.dataset.target, $el.dataset.credential, $el.dataset.remotepath, $el.dataset.direction, $el.dataset.transfermode, $el.dataset.dryrun, $el.dataset.schedule, $el.dataset.bandwidth, $el.dataset.enabled === 'true', $el.dataset.freq, $el.dataset.enc === 'true', '', '', $el.dataset.fnenc, $el.dataset.usesnapshot === 'true')"
+                              @click.stop="openCloudMenuId = ''; openEditCloudSync($el.dataset.id, $el.dataset.name, $el.dataset.description, $el.dataset.source, $el.dataset.target, $el.dataset.credential, $el.dataset.remotepath, $el.dataset.direction, $el.dataset.transfermode, $el.dataset.dryrun, $el.dataset.schedule, $el.dataset.bandwidth, $el.dataset.enabled === 'true', $el.dataset.freq, $el.dataset.enc === 'true', '', '', $el.dataset.fnenc, $el.dataset.usesnapshot === 'true', $el.dataset.exclude)"
                               style="width: 100%; display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.85rem; background: none; border: none; color: #fff; font-size: 0.78rem; cursor: pointer;">
                         <span style="color: #40c4ff;">&#9998;</span> Edit
                       </button>

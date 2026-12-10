@@ -672,6 +672,7 @@
           schedule: '0 2 * * *',
           frequency_text: '',
           bandwidth_limit: '50M',
+          exclude: '',
           enabled: true
         },
         showCloudPassword: false,
@@ -732,13 +733,14 @@
             schedule: '0 2 * * *',
             frequency_text: '',
             bandwidth_limit: '50M',
+            exclude: '',
             enabled: true
           };
           this.openCloudSyncModal = true;
           this.triggerHtmxRefresh('refreshCloudSyncSources');
           this.triggerHtmxRefresh('refreshCloudSyncRemotes');
         },
-        openEditCloudSync(id, name, desc, src, target, cred, remotePath, dir, mode, dryRun, sched, bw, enabled, freqText, encEnabled, encPassword, encSalt, fnEnc, useSnapshot) {
+        openEditCloudSync(id, name, desc, src, target, cred, remotePath, dir, mode, dryRun, sched, bw, enabled, freqText, encEnabled, encPassword, encSalt, fnEnc, useSnapshot, excludeText) {
           this.isEditingCloudSync = true;
           this.showCloudPassword = false;
           let remoteCred = cred || '';
@@ -769,6 +771,7 @@
             schedule: this.normalizeCloudSchedule(sched),
             frequency_text: freqText || '',
             bandwidth_limit: bw || '50M',
+            exclude: excludeText || '',
             enabled: Boolean(enabled)
           };
           this.openCloudSyncModal = true;

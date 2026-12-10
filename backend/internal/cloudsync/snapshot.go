@@ -119,10 +119,36 @@ func runSysCmd(timeout time.Duration, name string, args ...string) ([]byte, erro
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
+// isChildPathExcluded returns true when a nested child dataset relative path (e.g. "replica" or "replica/SSD-MIRROR")
+// is matched by any user-configured rclone exclude pattern (e.g. "replica/**", "replica/", "replica", "/replica/**").
+func isChildPathExcluded(relChild string, excludes []string) bool {
+	rel := strings.Trim(filepath.ToSlash(strings.TrimSpace(relChild)), "/")
+	if rel == "" || len(excludes) == 0 {
+		return false
+	}
+	for _, raw := range excludes {
+		pat := strings.TrimSpace(filepath.ToSlash(raw))
+		pat = strings.TrimPrefix(pat, "/")
+		if pat == "" {
+			continue
+		}
+		base := strings.TrimSuffix(pat, "/**")
+		base = strings.TrimSuffix(base, "/*")
+		base = strings.TrimSuffix(base, "/")
+		if base == "" {
+			continue
+		}
+		if rel == base || strings.HasPrefix(rel, base+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // prepareZfsSnapshotSource takes a recursive read-only ZFS snapshot for srcPath, constructs a consistent
 // read-only bind-mount staging tree (including any nested child ZFS datasets), and returns the staging path
 // plus a guaranteed idempotent cleanup function that unmounts all mounts and destroys the temporary snapshot.
-func prepareZfsSnapshotSource(srcPath, jobID string) (effectiveSrc string, snapFullName string, cleanup func(), err error) {
+func prepareZfsSnapshotSource(srcPath, jobID string, excludes []string) (effectiveSrc string, snapFullName string, cleanup func(), err error) {
 	noop := func() {}
 	if runtime.GOOS != "linux" {
 		return srcPath, "", noop, nil
@@ -194,7 +220,7 @@ func prepareZfsSnapshotSource(srcPath, jobID string) (effectiveSrc string, snapF
 	cleanSrc := filepath.ToSlash(filepath.Clean(srcPath))
 	for _, child := range children {
 		relChild := strings.TrimPrefix(child.Mountpoint, strings.TrimRight(cleanSrc, "/")+"/")
-		if relChild == "" || relChild == child.Mountpoint {
+		if relChild == "" || relChild == child.Mountpoint || isChildPathExcluded(relChild, excludes) {
 			continue
 		}
 		childSnapRoot := filepath.Join(child.Mountpoint, ".zfs", "snapshot", snapTag)

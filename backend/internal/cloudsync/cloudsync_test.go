@@ -602,6 +602,30 @@ func TestResolveZfsSnapshotTargets_NestedDatasetsAndSubpath(t *testing.T) {
 	}
 }
 
+func TestCloudSyncExcludePatternsAndSnapshotSkipping(t *testing.T) {
+	got := ParseExcludePatterns("replica/**\n*.tmp, replica/**\n--exec=bad\n .DS_Store ")
+	want := []string{"replica/**", "*.tmp", ".DS_Store"}
+	if len(got) != len(want) {
+		t.Fatalf("ParseExcludePatterns mismatch: got=%v want=%v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ParseExcludePatterns[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	if !isChildPathExcluded("replica", got) {
+		t.Fatal("expected 'replica' child dataset to be excluded by 'replica/**'")
+	}
+	if !isChildPathExcluded("replica/SSD-MIRROR/paperless-ngx", got) {
+		t.Fatal("expected nested 'replica/SSD-MIRROR/paperless-ngx' to be excluded by 'replica/**'")
+	}
+	if isChildPathExcluded("Fileshare/Milena", got) {
+		t.Fatal("unrelated child dataset 'Fileshare/Milena' must not be excluded")
+	}
+}
+
+
 
 
 

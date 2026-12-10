@@ -135,12 +135,51 @@ type SyncJob struct {
 	NextRunText        string          `json:"next_run_text,omitempty"`
 	LastRunText        string          `json:"last_run_text,omitempty"`
 	BandwidthLimit     string          `json:"bandwidth_limit"` // e.g. "50M"
+	Exclude            []string        `json:"exclude,omitempty"` // rclone --exclude patterns (e.g. "replica/**", "*.tmp")
 	Status             JobStatus       `json:"status"`
 	LastRun            time.Time       `json:"last_run"`
 	LastMessage        string          `json:"last_message"`
 	LastTransfers      []TransferEntry `json:"last_transfers,omitempty"`
 	LastTransferCount  int             `json:"last_transfer_count,omitempty"`
 	Enabled            bool            `json:"enabled"`
+}
+
+func (j *SyncJob) GetExcludeText() string {
+	return strings.Join(j.Exclude, "\n")
+}
+
+// ParseExcludePatterns parses newline- or comma-separated rclone exclude patterns safely.
+func ParseExcludePatterns(raw string) []string {
+	var parts []string
+	for _, line := range strings.Split(raw, "\n") {
+		for _, tok := range strings.Split(line, ",") {
+			if p := strings.TrimSpace(tok); p != "" {
+				parts = append(parts, p)
+			}
+		}
+	}
+	return SanitizeExcludePatterns(parts)
+}
+
+// SanitizeExcludePatterns validates and deduplicates rclone --exclude patterns.
+// Patterns starting with '-' are rejected so user input can never inject rclone flags.
+func SanitizeExcludePatterns(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, raw := range in {
+		p := strings.TrimSpace(raw)
+		if p == "" || strings.HasPrefix(p, "-") || strings.ContainsAny(p, "\r\n\x00") {
+			continue
+		}
+		if len(p) > 256 {
+			p = p[:256]
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (j *SyncJob) GetTarget() string {
@@ -931,7 +970,7 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 			}
 			m.mu.Unlock()
 
-			snapMountPath, snapFullName, cleanupFn, snapErr := prepareZfsSnapshotSource(srcPath, jobID)
+			snapMountPath, snapFullName, cleanupFn, snapErr := prepareZfsSnapshotSource(srcPath, jobID, jobSnap.Exclude)
 			if snapErr != nil {
 				m.mu.Lock()
 				if curJob, ok := m.jobs[jobID]; ok && m.running[jobID] == rt {
@@ -966,6 +1005,11 @@ func (m *Manager) triggerJobExecution(jobID string, dryRun bool, forceRestorePul
 		args = append(args,
 			"--create-empty-src-dirs",
 			"--exclude", ".zfs/**",
+		)
+		for _, ex := range SanitizeExcludePatterns(jobSnap.Exclude) {
+			args = append(args, "--exclude", ex)
+		}
+		args = append(args,
 			"--skip-links",
 			"--contimeout", "30s",
 			"--timeout", "5m",
@@ -1351,6 +1395,7 @@ func (m *Manager) SaveJob(job *SyncJob) error {
 	if err := cronutil.Validate(job.Schedule); err != nil {
 		return err
 	}
+	job.Exclude = SanitizeExcludePatterns(job.Exclude)
 
 	if job.SourcePath != "" && !strings.HasPrefix(job.SourcePath, "/mnt/") {
 		candidate := "/mnt/" + strings.TrimPrefix(job.SourcePath, "/")

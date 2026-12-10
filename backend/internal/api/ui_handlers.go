@@ -3132,6 +3132,7 @@ func (s *Server) handleUIActionSaveCloudSync(w http.ResponseWriter, r *http.Requ
 	}
 	freqText := strings.TrimSpace(r.FormValue("frequency_text"))
 	bw := strings.TrimSpace(r.FormValue("bandwidth_limit"))
+	excludes := cloudsync.ParseExcludePatterns(r.FormValue("exclude"))
 	enabled := r.FormValue("enabled") == "true" || r.FormValue("enabled") == "on" || r.FormValue("enabled") == "1"
 
 	encEnabled := r.FormValue("encryption_enabled") == "true" || r.FormValue("encryption_enabled") == "on" || r.FormValue("encryption_enabled") == "1"
@@ -3161,6 +3162,7 @@ func (s *Server) handleUIActionSaveCloudSync(w http.ResponseWriter, r *http.Requ
 		Schedule:           schedule,
 		FrequencyText:      freqText,
 		BandwidthLimit:     bw,
+		Exclude:            excludes,
 		Status:             cloudsync.StatusIdle,
 		Enabled:            enabled,
 	}
