@@ -21,6 +21,7 @@ var validDashboardTiles = []string{
 	"updates",
 	"uptime",
 	"network",
+	"disk_io",
 	"smart",
 }
 
@@ -148,7 +149,7 @@ func DefaultDashboardLayout() DashboardLayout {
 		Columns: [][]string{
 			{"cpu_chart", "cpu_gauge", "filesystems"},
 			{"load_avg", "memory", "services", "system_time", "updates"},
-			{"uptime", "network", "smart"},
+			{"uptime", "network", "disk_io", "smart"},
 			{},
 		},
 		Sections: []DashboardSection{
@@ -164,7 +165,7 @@ func DefaultDashboardLayout() DashboardLayout {
 				Title:   "Storage & Disks",
 				Color:   "emerald",
 				Columns: 2,
-				Tiles:   []string{"filesystems", "smart"},
+				Tiles:   []string{"filesystems", "disk_io", "smart"},
 			},
 			{
 				ID:      "sec-network",

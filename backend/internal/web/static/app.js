@@ -92,6 +92,7 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
     load_avg:    { label: "Load Average",           desc: "System load (1 / 5 / 15 minutes)" },
     memory:      { label: "Memory & ARC",           desc: "RAM usage & OpenZFS ARC cache" },
     filesystems: { label: "ZFS Filesystems",        desc: "Pools, datasets, used & free space" },
+    disk_io:     { label: "Disk I/O (Read / Write)", desc: "Live throughput graph & per-disk R/W rates" },
     smart:       { label: "S.M.A.R.T. Drives",      desc: "Quick overview of physical disks" },
     network:     { label: "Network & Throughput",   desc: "Interfaces, IP & live traffic graph" },
     services:    { label: "System Services",        desc: "SSH, SMB/CIFS & OpenZFS status" },
@@ -116,12 +117,12 @@ console.log("Debian Storage Appliance: Go + HTMX + Alpine.js initialized.");
       columns: [
         ["cpu_chart", "cpu_gauge", "filesystems"],
         ["load_avg", "memory", "services", "system_time", "updates"],
-        ["uptime", "network", "smart"],
+        ["uptime", "network", "disk_io", "smart"],
         []
       ],
       sections: [
         { id: "sec-perf",    title: "System & Performance", color: "blue",    columns: 3, tiles: ["cpu_chart", "cpu_gauge", "load_avg", "memory"] },
-        { id: "sec-storage", title: "Storage & Disks",      color: "emerald", columns: 2, tiles: ["filesystems", "smart"] },
+        { id: "sec-storage", title: "Storage & Disks",      color: "emerald", columns: 2, tiles: ["filesystems", "disk_io", "smart"] },
         { id: "sec-network", title: "Network & Services",   color: "purple",  columns: 2, tiles: ["network", "services"] },
         { id: "sec-host",    title: "Host & Maintenance",   color: "amber",   columns: 3, tiles: ["uptime", "system_time", "updates"] }
       ],

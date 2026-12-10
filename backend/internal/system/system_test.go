@@ -366,6 +366,31 @@ func TestEnterprise_ServiceControlNetworkTLSAndBackup(t *testing.T) {
 	}
 }
 
+func TestBuildDiskIO_ChartAndSortedDevices(t *testing.T) {
+	c := NewCollector(true)
+	status := c.GetStatus()
+	if status == nil {
+		t.Fatal("GetStatus returned nil")
+	}
+	dio := status.DiskIO
+	if dio.ReadRateHuman == "" || dio.WriteRateHuman == "" || dio.MaxScale == "" || dio.MidScale == "" {
+		t.Fatalf("expected populated DiskIO human rates and scales, got %+v", dio)
+	}
+	if dio.ReadPoints == "" || dio.WritePoints == "" || dio.ReadAreaPoints == "" || dio.WriteAreaPoints == "" {
+		t.Fatalf("expected populated DiskIO SVG polyline/polygon points, got %+v", dio)
+	}
+	if len(dio.DeviceList) < 2 {
+		t.Fatalf("expected sorted DeviceList with >=2 mock devices, got %d", len(dio.DeviceList))
+	}
+	if dio.DeviceList[0].Device != "sda" || dio.DeviceList[1].Device != "sdb" {
+		t.Fatalf("expected DeviceList sorted alphabetically [sda, sdb], got [%s, %s]", dio.DeviceList[0].Device, dio.DeviceList[1].Device)
+	}
+	if dio.DeviceList[0].ReadRateHuman == "" || dio.DeviceList[0].WriteRateHuman == "" {
+		t.Fatalf("expected per-device human R/W rates, got %+v", dio.DeviceList[0])
+	}
+}
+
+
 
 
 

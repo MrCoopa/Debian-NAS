@@ -374,6 +374,94 @@
     </div>
 {{end}}
 
+{{define "dash_tile_disk_io"}}
+    <!-- Disk I/O (All Drives) Card -->
+    <div class="omv-card">
+      <div class="omv-card-title" style="display: flex; justify-content: space-between; align-items: center;">
+        <span>Disk I/O (All Drives)</span>
+        <span style="font-size: 0.7rem; color: #94a3b8; font-weight: normal; font-family: monospace;">
+          <span style="color: #10b981;">&#9660; {{if .System.DiskIO.ReadRateHuman}}{{.System.DiskIO.ReadRateHuman}}{{else}}0 B/s{{end}}</span> &nbsp;|&nbsp;
+          <span style="color: #008be5;">&#9650; {{if .System.DiskIO.WriteRateHuman}}{{.System.DiskIO.WriteRateHuman}}{{else}}0 B/s{{end}}</span>
+        </span>
+      </div>
+
+      <div class="omv-rrd-chart" style="margin: 0.4rem 0 0.8rem 0; padding: 0.5rem 0.6rem; background: rgba(0,0,0,0.3); border: 1px solid #262626; border-radius: 4px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem; font-size: 0.72rem;">
+          <span style="color: #94a3b8; font-weight: 600; letter-spacing: 0.02em;">Live Disk Throughput (Read / Write)</span>
+          <span class="text-dim" style="font-size: 0.68rem;">Peak: {{if .System.DiskIO.MaxScale}}{{.System.DiskIO.MaxScale}}{{else}}128 KiB/s{{end}}</span>
+        </div>
+        <div class="omv-rrd-svg-wrap" style="height: 85px; position: relative;">
+          <svg viewBox="0 0 320 90" preserveAspectRatio="none" style="width: 100%; height: 100%; overflow: visible;">
+            <line x1="30" y1="14" x2="310" y2="14" stroke="#2a2a2a" stroke-width="1" stroke-dasharray="2 2" />
+            <line x1="30" y1="44" x2="310" y2="44" stroke="#2a2a2a" stroke-width="1" stroke-dasharray="2 2" />
+            <line x1="30" y1="74" x2="310" y2="74" stroke="#383838" stroke-width="1" />
+            <text x="25" y="17" fill="#757575" font-size="7.5" text-anchor="end">{{if .System.DiskIO.MaxScale}}{{.System.DiskIO.MaxScale}}{{else}}128K{{end}}</text>
+            <text x="25" y="47" fill="#757575" font-size="7.5" text-anchor="end">{{if .System.DiskIO.MidScale}}{{.System.DiskIO.MidScale}}{{else}}64K{{end}}</text>
+            <text x="25" y="77" fill="#757575" font-size="7.5" text-anchor="end">0</text>
+            {{if .System.DiskIO.ReadAreaPoints}}
+              <polygon fill="rgba(16, 185, 129, 0.22)" points="{{.System.DiskIO.ReadAreaPoints}}" />
+              <polyline fill="none" stroke="#10b981" stroke-width="1.8" points="{{.System.DiskIO.ReadPoints}}" stroke-linejoin="round" />
+            {{end}}
+            {{if .System.DiskIO.WriteAreaPoints}}
+              <polygon fill="rgba(0, 139, 229, 0.18)" points="{{.System.DiskIO.WriteAreaPoints}}" />
+              <polyline fill="none" stroke="#008be5" stroke-width="1.8" points="{{.System.DiskIO.WritePoints}}" stroke-linejoin="round" />
+            {{end}}
+          </svg>
+        </div>
+        <div class="omv-rrd-legend" style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.35rem; font-size: 0.72rem; flex-wrap: wrap; gap: 0.35rem;">
+          <div style="display: flex; gap: 0.85rem; align-items: center; flex-wrap: wrap;">
+            <span class="omv-legend-item" style="display: inline-flex; align-items: center; gap: 4px;">
+              <span class="omv-legend-dot" style="background: #10b981; width: 8px; height: 8px; border-radius: 50%;"></span>
+              <span style="color: #94a3b8;">Read:</span>
+              <strong class="font-mono text-green">{{if .System.DiskIO.ReadRateHuman}}{{.System.DiskIO.ReadRateHuman}}{{else}}0 B/s{{end}}</strong>
+              <span class="text-dim font-mono" style="font-size: 0.66rem;">({{.System.DiskIO.ReadIOPS}} IOPS)</span>
+            </span>
+            <span class="omv-legend-item" style="display: inline-flex; align-items: center; gap: 4px;">
+              <span class="omv-legend-dot" style="background: #008be5; width: 8px; height: 8px; border-radius: 50%;"></span>
+              <span style="color: #94a3b8;">Write:</span>
+              <strong class="font-mono text-blue">{{if .System.DiskIO.WriteRateHuman}}{{.System.DiskIO.WriteRateHuman}}{{else}}0 B/s{{end}}</strong>
+              <span class="text-dim font-mono" style="font-size: 0.66rem;">({{.System.DiskIO.WriteIOPS}} IOPS)</span>
+            </span>
+          </div>
+          <span style="color: #64748b; font-size: 0.68rem; font-family: monospace;">-60s &rarr; now</span>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+      <table class="pf-table">
+        <thead>
+          <tr>
+            <th>Drive</th>
+            <th>Read</th>
+            <th>Write</th>
+            <th>IOPS (R / W)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range $dev := .System.DiskIO.DeviceList}}
+            <tr>
+              <td>
+                <button type="button" class="font-mono text-blue" data-disk="{{$dev.Device}}" @click="expandedDisks[$el.dataset.disk] = true; setTab('disks')" style="background: none; border: none; padding: 0; font-weight: 700; cursor: pointer;">
+                  {{$dev.Device}}
+                </button>
+              </td>
+              <td class="font-mono text-green" style="font-size: 0.72rem;">{{if $dev.ReadRateHuman}}{{$dev.ReadRateHuman}}{{else}}0 B/s{{end}}</td>
+              <td class="font-mono text-blue" style="font-size: 0.72rem;">{{if $dev.WriteRateHuman}}{{$dev.WriteRateHuman}}{{else}}0 B/s{{end}}</td>
+              <td class="font-mono text-dim" style="font-size: 0.72rem;">{{$dev.ReadIOPS}} / {{$dev.WriteIOPS}}</td>
+            </tr>
+          {{else}}
+            <tr>
+              <td colspan="4" class="text-dim" style="text-align: center; font-size: 0.74rem; padding: 0.75rem;">
+                Waiting for disk I/O telemetry...
+              </td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+      </div>
+    </div>
+{{end}}
+
 {{define "dash_tile_smart"}}
     <!-- S.M.A.R.T. Disks Card -->
     <div class="omv-card">
@@ -404,6 +492,7 @@
   {{else if eq .Tile "updates"}}{{template "dash_tile_updates" .Root}}
   {{else if eq .Tile "uptime"}}{{template "dash_tile_uptime" .Root}}
   {{else if eq .Tile "network"}}{{template "dash_tile_network" .Root}}
+  {{else if eq .Tile "disk_io"}}{{template "dash_tile_disk_io" .Root}}
   {{else if eq .Tile "smart"}}{{template "dash_tile_smart" .Root}}
   {{end}}
 {{end}}
@@ -462,6 +551,7 @@
   <div class="omv-column">
     {{template "dash_tile_uptime" .}}
     {{template "dash_tile_network" .}}
+    {{template "dash_tile_disk_io" .}}
     {{template "dash_tile_smart" .}}
   </div>
 </div>

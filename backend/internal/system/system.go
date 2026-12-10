@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,12 +49,14 @@ type SystemStatus struct {
 }
 
 type DeviceIOInfo struct {
-	Device       string    `json:"device"`
-	Name         string    `json:"name"`
-	ReadMBS      float64   `json:"read_mb_s"`
-	WriteMBS     float64   `json:"write_mb_s"`
-	ReadIOPS     int       `json:"read_iops"`
-	WriteIOPS    int       `json:"write_iops"`
+	Device         string    `json:"device"`
+	Name           string    `json:"name"`
+	ReadMBS        float64   `json:"read_mb_s"`
+	WriteMBS       float64   `json:"write_mb_s"`
+	ReadRateHuman  string    `json:"read_rate_human"`
+	WriteRateHuman string    `json:"write_rate_human"`
+	ReadIOPS       int       `json:"read_iops"`
+	WriteIOPS      int       `json:"write_iops"`
 	History      []float64 `json:"history"`
 	ReadHistory  []float64 `json:"read_history"`
 	WriteHistory []float64 `json:"write_history"`
@@ -64,12 +67,21 @@ type DeviceIOInfo struct {
 }
 
 type DiskIOInfo struct {
-	ReadMBS   float64                  `json:"read_mb_s"`
-	WriteMBS  float64                  `json:"write_mb_s"`
-	ReadIOPS  int                      `json:"read_iops"`
-	WriteIOPS int                      `json:"write_iops"`
-	History   []float64                `json:"history"`
-	Devices   map[string]*DeviceIOInfo `json:"devices"`
+	ReadMBS        float64                  `json:"read_mb_s"`
+	WriteMBS       float64                  `json:"write_mb_s"`
+	ReadRateHuman  string                   `json:"read_rate_human"`
+	WriteRateHuman string                   `json:"write_rate_human"`
+	ReadIOPS       int                      `json:"read_iops"`
+	WriteIOPS      int                      `json:"write_iops"`
+	History        []float64                `json:"history"`
+	ReadPoints     string                   `json:"read_points"`
+	WritePoints    string                   `json:"write_points"`
+	ReadAreaPoints string                   `json:"read_area_points"`
+	WriteAreaPoints string                  `json:"write_area_points"`
+	MaxScale       string                   `json:"max_scale"`
+	MidScale       string                   `json:"mid_scale"`
+	Devices        map[string]*DeviceIOInfo `json:"devices"`
+	DeviceList     []*DeviceIOInfo          `json:"device_list"`
 }
 
 type CPUInfo struct {
@@ -146,6 +158,8 @@ type Collector struct {
 
 	// History buffer for Disk I/O
 	ioHistory            []float64
+	diskReadHistory      []float64
+	diskWriteHistory     []float64
 	deviceHistories      map[string][]float64
 	deviceReadHistories  map[string][]float64
 	deviceWriteHistories map[string][]float64
@@ -188,6 +202,8 @@ func NewCollector(mockMode bool) *Collector {
 		lastNetStat:     make(map[string]netStatSnapshot),
 		lastStatTime:    time.Now(),
 		ioHistory:            make([]float64, 0, 30),
+		diskReadHistory:      make([]float64, 0, 30),
+		diskWriteHistory:     make([]float64, 0, 30),
 		deviceHistories:      make(map[string][]float64),
 		deviceReadHistories:  make(map[string][]float64),
 		deviceWriteHistories: make(map[string][]float64),
@@ -258,6 +274,23 @@ func cloneSystemStatus(s *SystemStatus) *SystemStatus {
 			dcp.ReadHistory = cloneFloatSlice(v.ReadHistory)
 			dcp.WriteHistory = cloneFloatSlice(v.WriteHistory)
 			cp.DiskIO.Devices[k] = &dcp
+		}
+	}
+	if len(s.DiskIO.DeviceList) > 0 {
+		cp.DiskIO.DeviceList = make([]*DeviceIOInfo, 0, len(s.DiskIO.DeviceList))
+		for _, v := range s.DiskIO.DeviceList {
+			if v == nil {
+				continue
+			}
+			if existing, ok := cp.DiskIO.Devices[v.Device]; ok {
+				cp.DiskIO.DeviceList = append(cp.DiskIO.DeviceList, existing)
+			} else {
+				dcp := *v
+				dcp.History = cloneFloatSlice(v.History)
+				dcp.ReadHistory = cloneFloatSlice(v.ReadHistory)
+				dcp.WriteHistory = cloneFloatSlice(v.WriteHistory)
+				cp.DiskIO.DeviceList = append(cp.DiskIO.DeviceList, &dcp)
+			}
 		}
 	}
 	if len(s.Services) > 0 {
@@ -343,14 +376,7 @@ func (c *Collector) getLinuxStatus(daemonMB float64) *SystemStatus {
 		Memory:    memInfo,
 		Network:   netList,
 		NetworkIO: netIO,
-		DiskIO: DiskIOInfo{
-			ReadMBS:   readMB,
-			WriteMBS:  writeMB,
-			ReadIOPS:  rIOPS,
-			WriteIOPS: wIOPS,
-			History:   cloneFloatSlice(c.ioHistory),
-			Devices:   devMap,
-		},
+		DiskIO:    c.buildDiskIO(readMB, writeMB, rIOPS, wIOPS, devMap),
 		ZfsArc:      arcCfg,
 		Inotify:     c.GetInotifyStatus(),
 		Services:    c.servicesCache,
@@ -431,45 +457,38 @@ func (c *Collector) getMockStatus(daemonMB float64) *SystemStatus {
 			},
 		},
 		NetworkIO: netIO,
-		DiskIO: DiskIOInfo{
-			ReadMBS:   14.2,
-			WriteMBS:  8.7,
-			ReadIOPS:  120,
-			WriteIOPS: 64,
-			History:   []float64{2.0, 4.5, 8.0, 15.2, 22.0, 18.5, 14.2},
-			Devices: map[string]*DeviceIOInfo{
-				"sda": {
-					Device:       "sda",
-					Name:         "/dev/sda",
-					ReadMBS:      11.4,
-					WriteMBS:     4.2,
-					ReadIOPS:     95,
-					WriteIOPS:    38,
-					History:      []float64{1.0, 3.2, 6.0, 12.0, 15.6, 11.4},
-					ReadHistory:  []float64{0.2, 0.8, 3.5, 7.2, 11.4, 8.5, 11.4},
-					WriteHistory: []float64{0.8, 2.4, 2.5, 4.8, 4.2, 2.9, 4.2},
-					MaxReadMBS:   11.4,
-					MeanReadMBS:  6.1,
-					MaxWriteMBS:  4.8,
-					MeanWriteMBS: 3.1,
-				},
-				"sdb": {
-					Device:       "sdb",
-					Name:         "/dev/sdb",
-					ReadMBS:      2.8,
-					WriteMBS:     4.5,
-					ReadIOPS:     25,
-					WriteIOPS:    26,
-					History:      []float64{1.0, 1.3, 2.0, 3.2, 6.4, 7.3},
-					ReadHistory:  []float64{0.1, 0.3, 0.5, 1.1, 2.8, 1.9, 2.8},
-					WriteHistory: []float64{0.9, 1.0, 1.5, 2.1, 3.6, 5.4, 4.5},
-					MaxReadMBS:   2.8,
-					MeanReadMBS:  1.3,
-					MaxWriteMBS:  5.4,
-					MeanWriteMBS: 2.7,
-				},
+		DiskIO: c.buildDiskIO(14.2, 8.7, 120, 64, map[string]*DeviceIOInfo{
+			"sda": {
+				Device:       "sda",
+				Name:         "/dev/sda",
+				ReadMBS:      11.4,
+				WriteMBS:     4.2,
+				ReadIOPS:     95,
+				WriteIOPS:    38,
+				History:      []float64{1.0, 3.2, 6.0, 12.0, 15.6, 11.4},
+				ReadHistory:  []float64{0.2, 0.8, 3.5, 7.2, 11.4, 8.5, 11.4},
+				WriteHistory: []float64{0.8, 2.4, 2.5, 4.8, 4.2, 2.9, 4.2},
+				MaxReadMBS:   11.4,
+				MeanReadMBS:  6.1,
+				MaxWriteMBS:  4.8,
+				MeanWriteMBS: 3.1,
 			},
-		},
+			"sdb": {
+				Device:       "sdb",
+				Name:         "/dev/sdb",
+				ReadMBS:      2.8,
+				WriteMBS:     4.5,
+				ReadIOPS:     25,
+				WriteIOPS:    26,
+				History:      []float64{1.0, 1.3, 2.0, 3.2, 6.4, 7.3},
+				ReadHistory:  []float64{0.1, 0.3, 0.5, 1.1, 2.8, 1.9, 2.8},
+				WriteHistory: []float64{0.9, 1.0, 1.5, 2.1, 3.6, 5.4, 4.5},
+				MaxReadMBS:   2.8,
+				MeanReadMBS:  1.3,
+				MaxWriteMBS:  5.4,
+				MeanWriteMBS: 2.7,
+			},
+		}),
 		ZfsArc:      arcCfg,
 		Inotify:     c.GetInotifyStatus(),
 		Services:    c.collectServices(),
@@ -1211,6 +1230,133 @@ func (c *Collector) buildNetworkIO(totalRxBps, totalTxBps float64) NetworkIOInfo
 		TxAreaPoints: txAreaStr,
 		MaxScale:     formatByteRate(maxVal),
 		MidScale:     formatByteRate(maxVal / 2),
+	}
+}
+
+func (c *Collector) buildDiskIO(readMB, writeMB float64, rIOPS, wIOPS int, devMap map[string]*DeviceIOInfo) DiskIOInfo {
+	const maxSamples = 24
+	readBps := readMB * 1024 * 1024
+	writeBps := writeMB * 1024 * 1024
+	if readBps < 0 {
+		readBps = 0
+	}
+	if writeBps < 0 {
+		writeBps = 0
+	}
+
+	if len(c.diskReadHistory) == 0 {
+		baseSamples := 18
+		for i := 0; i < baseSamples; i++ {
+			if c.mockMode {
+				c.diskReadHistory = append(c.diskReadHistory, readBps*(0.25+0.65*math.Abs(math.Sin(float64(i)*0.55))))
+				c.diskWriteHistory = append(c.diskWriteHistory, writeBps*(0.20+0.70*math.Abs(math.Cos(float64(i)*0.45))))
+			} else {
+				c.diskReadHistory = append(c.diskReadHistory, 0)
+				c.diskWriteHistory = append(c.diskWriteHistory, 0)
+			}
+		}
+	}
+
+	c.diskReadHistory = append(c.diskReadHistory, readBps)
+	c.diskWriteHistory = append(c.diskWriteHistory, writeBps)
+	if len(c.diskReadHistory) > maxSamples {
+		c.diskReadHistory = c.diskReadHistory[len(c.diskReadHistory)-maxSamples:]
+		c.diskWriteHistory = c.diskWriteHistory[len(c.diskWriteHistory)-maxSamples:]
+	}
+
+	var maxVal float64
+	for _, v := range c.diskReadHistory {
+		if v > maxVal {
+			maxVal = v
+		}
+	}
+	for _, v := range c.diskWriteHistory {
+		if v > maxVal {
+			maxVal = v
+		}
+	}
+	if maxVal < 128*1024 {
+		maxVal = 128 * 1024
+	}
+	maxVal *= 1.15
+
+	n := len(c.diskReadHistory)
+	const (
+		xMin = 30.0
+		xMax = 310.0
+		yMin = 14.0
+		yMax = 74.0
+	)
+	plotH := yMax - yMin
+
+	var readPts, writePts strings.Builder
+	for i := 0; i < n; i++ {
+		var x float64
+		if n > 1 {
+			x = xMin + float64(i)*(xMax-xMin)/float64(n-1)
+		} else {
+			x = xMin
+		}
+		rRatio := c.diskReadHistory[i] / maxVal
+		if rRatio > 1.0 {
+			rRatio = 1.0
+		}
+		if rRatio < 0.0 {
+			rRatio = 0.0
+		}
+		yRead := yMax - rRatio*plotH
+
+		wRatio := c.diskWriteHistory[i] / maxVal
+		if wRatio > 1.0 {
+			wRatio = 1.0
+		}
+		if wRatio < 0.0 {
+			wRatio = 0.0
+		}
+		yWrite := yMax - wRatio*plotH
+
+		if i > 0 {
+			readPts.WriteString(" ")
+			writePts.WriteString(" ")
+		}
+		readPts.WriteString(fmt.Sprintf("%.1f,%.1f", x, yRead))
+		writePts.WriteString(fmt.Sprintf("%.1f,%.1f", x, yWrite))
+	}
+
+	readPointsStr := readPts.String()
+	writePointsStr := writePts.String()
+	readAreaStr := fmt.Sprintf("%.1f,%.1f %s %.1f,%.1f", xMin, yMax, readPointsStr, xMax, yMax)
+	writeAreaStr := fmt.Sprintf("%.1f,%.1f %s %.1f,%.1f", xMin, yMax, writePointsStr, xMax, yMax)
+
+	deviceList := make([]*DeviceIOInfo, 0, len(devMap))
+	for _, dev := range devMap {
+		if dev == nil {
+			continue
+		}
+		dev.ReadRateHuman = formatByteRate(dev.ReadMBS * 1024 * 1024)
+		dev.WriteRateHuman = formatByteRate(dev.WriteMBS * 1024 * 1024)
+		deviceList = append(deviceList, dev)
+	}
+	sort.Slice(deviceList, func(i, j int) bool {
+		return deviceList[i].Device < deviceList[j].Device
+	})
+
+	return DiskIOInfo{
+		ReadMBS:         readMB,
+		WriteMBS:        writeMB,
+		ReadRateHuman:   formatByteRate(readBps),
+		WriteRateHuman:  formatByteRate(writeBps),
+		ReadIOPS:        rIOPS,
+		WriteIOPS:       wIOPS,
+		History:         cloneFloatSlice(c.ioHistory),
+		ReadPoints:      readPointsStr,
+		WritePoints:     writePointsStr,
+		ReadAreaPoints:  readAreaStr,
+		WriteAreaPoints: writeAreaStr,
+		MaxScale:        formatByteRate(maxVal),
+		MidScale:        formatByteRate(maxVal / 2),
+		Devices:         devMap,
+		DeviceList:      deviceList,
 	}
 }
 
