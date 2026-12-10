@@ -1628,11 +1628,18 @@ func (m *Manager) CreateSnapshot(dataset, snapName string) error {
 
 // CreateSnapshotRecursive creates a manual snapshot, optionally recursively (-r) across all child datasets.
 func (m *Manager) CreateSnapshotRecursive(dataset, snapName string, recursive bool) error {
+	return m.CreateSnapshotWithExcludes(dataset, snapName, recursive, nil)
+}
+
+// CreateSnapshotWithExcludes creates a snapshot atomically across dataset and (when recursive)
+// all non-excluded descendant datasets in a single OpenZFS `zfs snapshot` transaction.
+func (m *Manager) CreateSnapshotWithExcludes(dataset, snapName string, recursive bool, excludes []string) error {
 	dataset = strings.TrimSpace(dataset)
 	snapName = strings.TrimSpace(snapName)
 	if err := validate.SnapshotName(dataset, snapName); err != nil {
 		return fmt.Errorf("invalid snapshot target: %w", err)
 	}
+	cleanExcludes := SanitizeSnapshotExcludeDatasets(dataset, excludes)
 
 	fullName := fmt.Sprintf("%s@%s", dataset, snapName)
 	if m.mockMode {
@@ -1678,7 +1685,7 @@ func (m *Manager) CreateSnapshotRecursive(dataset, snapName string, recursive bo
 		if recursive {
 			prefix := dataset + "/"
 			for dsName, ds := range m.mockDS {
-				if strings.HasPrefix(dsName, prefix) {
+				if strings.HasPrefix(dsName, prefix) && !isSnapshotDatasetExcluded(dsName, dataset, cleanExcludes) {
 					addMockSnap(dsName, ds)
 				}
 			}
@@ -1686,11 +1693,30 @@ func (m *Manager) CreateSnapshotRecursive(dataset, snapName string, recursive bo
 		return nil
 	}
 
-	args := []string{"snapshot"}
-	if recursive {
-		args = append(args, "-r")
+	var args []string
+	if recursive && len(cleanExcludes) > 0 {
+		listOut, listErr := runCommandOutput(fastZfsTimeout, "zfs", "list", "-H", "-r", "-t", "filesystem,volume", "-o", "name", dataset)
+		if listErr != nil {
+			return fmt.Errorf("zfs list failed while resolving snapshot excludes: %w", listErr)
+		}
+		args = append(args, "snapshot")
+		for _, line := range strings.Split(strings.TrimSpace(string(listOut)), "\n") {
+			ds := strings.TrimSpace(line)
+			if ds == "" || isSnapshotDatasetExcluded(ds, dataset, cleanExcludes) {
+				continue
+			}
+			args = append(args, fmt.Sprintf("%s@%s", ds, snapName))
+		}
+		if len(args) == 1 {
+			args = append(args, fullName)
+		}
+	} else {
+		args = []string{"snapshot"}
+		if recursive {
+			args = append(args, "-r")
+		}
+		args = append(args, fullName)
 	}
-	args = append(args, fullName)
 
 	out, err := runCommand(defaultZfsTimeout, "zfs", args...)
 	if err != nil {

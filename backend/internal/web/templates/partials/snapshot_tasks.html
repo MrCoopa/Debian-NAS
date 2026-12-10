@@ -49,6 +49,11 @@
         <tr style="border-bottom: 1px solid #282828; font-size: 0.86rem; color: #e2e8f0;">
           <td style="padding: 0.9rem 1.25rem; max-width: 240px; word-break: break-word;" title="Recursive: {{.Recursive}} | Schema: {{.NamingSchema}}">
             <span style="font-weight: 400; color: #e2e8f0;">{{.Dataset}}</span>
+            {{if .Exclude}}
+            <div class="font-mono" style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.2rem;" title="Excluded child datasets: {{.GetExcludeText}}">
+              Excl: {{len .Exclude}} dataset(s)
+            </div>
+            {{end}}
           </td>
           <td style="padding: 0.9rem 1rem; color: #e2e8f0; white-space: nowrap;">
             {{.GetKeepFor}}
@@ -103,13 +108,14 @@
                       data-snap-id="{{.ID}}"
                       data-snap-dataset="{{.Dataset}}"
                       data-snap-recursive="{{.Recursive}}"
+                      data-snap-exclude="{{.GetExcludeText}}"
                       data-snap-lifetime-value="{{.LifetimeValue}}"
                       data-snap-lifetime-unit="{{.LifetimeUnit}}"
                       data-snap-naming-schema="{{.NamingSchema}}"
                       data-snap-schedule="{{.Schedule}}"
                       data-snap-frequency-text="{{.FrequencyText}}"
                       data-snap-enabled="{{.Enabled}}"
-                      @click.stop="openSnapTaskMenuId = ''; openEditSnapTask($el.dataset.snapId, $el.dataset.snapDataset, $el.dataset.snapRecursive === 'true', Number($el.dataset.snapLifetimeValue) || 2, $el.dataset.snapLifetimeUnit, $el.dataset.snapNamingSchema, $el.dataset.snapSchedule, $el.dataset.snapFrequencyText, $el.dataset.snapEnabled === 'true')"
+                      @click.stop="openSnapTaskMenuId = ''; openEditSnapTask($el.dataset.snapId, $el.dataset.snapDataset, $el.dataset.snapRecursive === 'true', Number($el.dataset.snapLifetimeValue) || 2, $el.dataset.snapLifetimeUnit, $el.dataset.snapNamingSchema, $el.dataset.snapSchedule, $el.dataset.snapFrequencyText, $el.dataset.snapEnabled === 'true', $el.dataset.snapExclude)"
                       style="display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.5rem 0.9rem; background: transparent; border: none; color: #e2e8f0; font-size: 0.83rem; cursor: pointer; text-align: left;"
                       onmouseover="this.style.background='#334155'" onmouseout="this.style.background='transparent'">
                 <span>✎ Edit</span>

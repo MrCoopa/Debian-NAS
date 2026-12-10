@@ -34,6 +34,12 @@
         </label>
       </div>
 
+      <div class="form-group" x-show="snapTaskForm.recursive" x-cloak>
+        <label>Exclude Child Datasets (Optional)</label>
+        <textarea name="exclude" x-model="snapTaskForm.exclude" rows="2" class="font-mono" placeholder="DATA/replica&#10;or shorthand: replica" style="width: 100%; font-size: 0.78rem;"></textarea>
+        <span class="text-dim" style="font-size: 0.72rem;">One child dataset per line (or comma-separated). Excluded datasets and all their descendants are skipped atomically (e.g. <code>DATA/replica</code>).</span>
+      </div>
+
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
         <div class="form-group">
           <label>Snapshot Lifetime (Keep for)</label>

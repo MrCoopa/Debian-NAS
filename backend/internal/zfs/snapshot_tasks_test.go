@@ -533,6 +533,63 @@ func TestReplicationBusyRecoveryHelpers(t *testing.T) {
 	}
 }
 
+func TestSnapshotTask_ExcludeChildDatasets(t *testing.T) {
+	m := NewManager(true)
+	m.mu.Lock()
+	m.mockDS["DATA/replica"] = &Dataset{Name: "DATA/replica", Pool: "DATA", Mountpoint: "/mnt/DATA/replica"}
+	m.mockDS["DATA/replica/SSD-MIRROR"] = &Dataset{Name: "DATA/replica/SSD-MIRROR", Pool: "DATA", Mountpoint: "/mnt/DATA/replica/SSD-MIRROR"}
+	m.mu.Unlock()
+
+	saved, err := m.SaveSnapshotTask(SnapshotTask{
+		Dataset:       "DATA",
+		Recursive:     true,
+		Exclude:       ParseSnapshotExcludeDatasets("DATA", "replica, DATA/replica/**"),
+		LifetimeValue: 2,
+		LifetimeUnit:  "week(s)",
+		NamingSchema:  "excl-%Y-%m-%d_%H-%M",
+		Schedule:      "0 0 * * *",
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("SaveSnapshotTask failed: %v", err)
+	}
+	if len(saved.Exclude) != 1 || saved.Exclude[0] != "DATA/replica" {
+		t.Fatalf("expected normalized Exclude=[DATA/replica], got %v", saved.Exclude)
+	}
+
+	_, snapName, err := m.RunSnapshotTask(saved.ID)
+	if err != nil {
+		t.Fatalf("RunSnapshotTask failed: %v", err)
+	}
+
+	snaps, err := m.ListSnapshots()
+	if err != nil {
+		t.Fatalf("ListSnapshots failed: %v", err)
+	}
+	var sawRoot, sawFileshare, sawExcluded bool
+	for _, s := range snaps {
+		if !strings.HasSuffix(s.Name, "@"+snapName) {
+			continue
+		}
+		if s.Dataset == "DATA" {
+			sawRoot = true
+		}
+		if strings.HasPrefix(s.Dataset, "DATA/Fileshare") {
+			sawFileshare = true
+		}
+		if s.Dataset == "DATA/replica" || strings.HasPrefix(s.Dataset, "DATA/replica/") {
+			sawExcluded = true
+		}
+	}
+	if !sawRoot || !sawFileshare {
+		t.Fatalf("expected snapshots on DATA and DATA/Fileshare, sawRoot=%v sawFileshare=%v", sawRoot, sawFileshare)
+	}
+	if sawExcluded {
+		t.Fatal("CRITICAL: excluded child dataset DATA/replica (or descendant) received a snapshot")
+	}
+}
+
+
 
 
 

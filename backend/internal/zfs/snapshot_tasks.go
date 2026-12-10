@@ -23,6 +23,7 @@ type SnapshotTask struct {
 	ID               string    `json:"id"`
 	Dataset          string    `json:"dataset"`
 	Recursive        bool      `json:"recursive"`
+	Exclude          []string  `json:"exclude,omitempty"`
 	LifetimeValue    int       `json:"lifetime_value"`
 	LifetimeUnit     string    `json:"lifetime_unit"`
 	NamingSchema     string    `json:"naming_schema"`
@@ -179,6 +180,69 @@ func matchesNamingSchema(schema, shortName string) bool {
 
 func validateCronSchedule(schedule string) error {
 	return cronutil.Validate(schedule)
+}
+
+// GetExcludeText returns newline-separated excluded child datasets for UI forms and tooltips.
+func (t *SnapshotTask) GetExcludeText() string {
+	return strings.Join(t.Exclude, "\n")
+}
+
+// ParseSnapshotExcludeDatasets parses newline- or comma-separated child dataset exclusions.
+// Shorthand relative names (e.g. "replica" for parent "DATA") are expanded to "DATA/replica".
+func ParseSnapshotExcludeDatasets(parentDataset, raw string) []string {
+	var parts []string
+	for _, line := range strings.Split(raw, "\n") {
+		for _, tok := range strings.Split(line, ",") {
+			if p := strings.TrimSpace(tok); p != "" {
+				parts = append(parts, p)
+			}
+		}
+	}
+	return SanitizeSnapshotExcludeDatasets(parentDataset, parts)
+}
+
+// SanitizeSnapshotExcludeDatasets normalizes, validates, and deduplicates excluded child datasets.
+func SanitizeSnapshotExcludeDatasets(parentDataset string, in []string) []string {
+	parent := strings.TrimRight(strings.TrimSpace(parentDataset), "/")
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, raw := range in {
+		p := strings.Trim(strings.TrimSpace(raw), "/")
+		p = strings.TrimSuffix(p, "/**")
+		p = strings.TrimSuffix(p, "/*")
+		p = strings.TrimRight(p, "/")
+		if p == "" {
+			continue
+		}
+		if parent != "" && p != parent && !strings.HasPrefix(p, parent+"/") {
+			p = parent + "/" + p
+		}
+		if p == parent {
+			continue
+		}
+		if err := validate.DatasetName(p); err != nil {
+			continue
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// isSnapshotDatasetExcluded returns true if ds matches any excluded dataset or is a descendant of one.
+func isSnapshotDatasetExcluded(ds, parentDataset string, excludes []string) bool {
+	if len(excludes) == 0 || ds == "" {
+		return false
+	}
+	norm := SanitizeSnapshotExcludeDatasets(parentDataset, excludes)
+	for _, ex := range norm {
+		if ds == ex || strings.HasPrefix(ds, ex+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // GetKeepFor formats the retention period like TrueNAS SCALE ("2 week(s)").
@@ -387,6 +451,9 @@ func cloneSnapshotTask(t *SnapshotTask) *SnapshotTask {
 		return nil
 	}
 	cp := *t
+	if len(t.Exclude) > 0 {
+		cp.Exclude = append([]string(nil), t.Exclude...)
+	}
 	return &cp
 }
 
@@ -419,6 +486,7 @@ func (m *Manager) SaveSnapshotTask(task SnapshotTask) (*SnapshotTask, error) {
 	if err := validate.DatasetName(task.Dataset); err != nil {
 		return nil, err
 	}
+	task.Exclude = SanitizeSnapshotExcludeDatasets(task.Dataset, task.Exclude)
 	if task.LifetimeValue <= 0 {
 		task.LifetimeValue = 2
 	}
@@ -561,7 +629,7 @@ func (m *Manager) finishSnapshotTaskRun(id string, taskCopy *SnapshotTask, now t
 		}
 	}
 
-	createErr := m.CreateSnapshotRecursive(taskCopy.Dataset, snapName, taskCopy.Recursive)
+	createErr := m.CreateSnapshotWithExcludes(taskCopy.Dataset, snapName, taskCopy.Recursive, taskCopy.Exclude)
 	pruned := 0
 	if createErr == nil {
 		pruned = m.pruneExpiredSnapshots(taskCopy, now)
@@ -627,6 +695,9 @@ func (m *Manager) pruneExpiredSnapshots(task *SnapshotTask, now time.Time) int {
 			continue
 		}
 		if snap.Dataset != task.Dataset && !(task.Recursive && strings.HasPrefix(snap.Dataset, task.Dataset+"/")) {
+			continue
+		}
+		if task.Recursive && isSnapshotDatasetExcluded(snap.Dataset, task.Dataset, task.Exclude) {
 			continue
 		}
 		atIdx := strings.Index(snap.Name, "@")

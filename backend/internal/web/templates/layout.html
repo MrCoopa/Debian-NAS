@@ -628,21 +628,22 @@
         },
         openSnapTaskModal: false,
         isEditingSnapTask: false,
-        snapTaskForm: { id: '', dataset: '', recursive: true, lifetime_value: 2, lifetime_unit: 'week(s)', naming_schema: 'auto-%Y-%m-%d_%H-%M', schedule: '0 0 * * *', frequency_text: '', enabled: true },
+        snapTaskForm: { id: '', dataset: '', recursive: true, exclude: '', lifetime_value: 2, lifetime_unit: 'week(s)', naming_schema: 'auto-%Y-%m-%d_%H-%M', schedule: '0 0 * * *', frequency_text: '', enabled: true },
         openCreateSnapTask() {
           this.isEditingSnapTask = false;
           const sel = document.getElementById('snap-task-dataset-select');
           const firstDataset = sel && sel.options.length > 0 ? sel.options[0].value : '';
-          this.snapTaskForm = { id: '', dataset: firstDataset, recursive: true, lifetime_value: 2, lifetime_unit: 'week(s)', naming_schema: 'auto-%Y-%m-%d_%H-%M', schedule: '0 0 * * *', frequency_text: '', enabled: true };
+          this.snapTaskForm = { id: '', dataset: firstDataset, recursive: true, exclude: '', lifetime_value: 2, lifetime_unit: 'week(s)', naming_schema: 'auto-%Y-%m-%d_%H-%M', schedule: '0 0 * * *', frequency_text: '', enabled: true };
           this.openSnapTaskModal = true;
           this.triggerHtmxRefresh('refreshSnapDatasets');
         },
-        openEditSnapTask(id, dataset, recursive, lifetimeVal, lifetimeUnit, namingSchema, schedule, frequencyText, enabled) {
+        openEditSnapTask(id, dataset, recursive, lifetimeVal, lifetimeUnit, namingSchema, schedule, frequencyText, enabled, excludeText) {
           this.isEditingSnapTask = true;
           this.snapTaskForm = {
             id: id,
             dataset: dataset || '',
             recursive: Boolean(recursive),
+            exclude: excludeText || '',
             lifetime_value: lifetimeVal || 2,
             lifetime_unit: lifetimeUnit || 'week(s)',
             naming_schema: namingSchema || 'auto-%Y-%m-%d_%H-%M',

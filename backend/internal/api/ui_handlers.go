@@ -3187,10 +3187,12 @@ func (s *Server) handleUIActionSaveSnapshotTask(w http.ResponseWriter, r *http.R
 	if err != nil || lifetimeVal <= 0 {
 		lifetimeVal = 2
 	}
+	dataset := strings.TrimSpace(r.FormValue("dataset"))
 	task := zfs.SnapshotTask{
 		ID:            strings.TrimSpace(r.FormValue("id")),
-		Dataset:       strings.TrimSpace(r.FormValue("dataset")),
+		Dataset:       dataset,
 		Recursive:     r.FormValue("recursive") == "true" || r.FormValue("recursive") == "on",
+		Exclude:       zfs.ParseSnapshotExcludeDatasets(dataset, r.FormValue("exclude")),
 		LifetimeValue: lifetimeVal,
 		LifetimeUnit:  strings.TrimSpace(r.FormValue("lifetime_unit")),
 		NamingSchema:  strings.TrimSpace(r.FormValue("naming_schema")),
